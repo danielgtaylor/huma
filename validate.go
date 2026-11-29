@@ -672,7 +672,7 @@ func Validate(r Registry, s *Schema, path *PathBuffer, mode ValidateMode, v any,
 	}
 
 	if len(s.Enum) > 0 {
-		found := slices.Contains(s.Enum, v)
+		found := slices.ContainsFunc(s.Enum, func(e any) bool { return reflect.DeepEqual(e, v) })
 		if !found && (s.Type == TypeInteger || s.Type == TypeNumber) {
 			// Numeric enums may be stored with a different Go type than the
 			// parsed value (e.g. float64 from JSON bodies vs int64 from query
