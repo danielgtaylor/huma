@@ -1344,11 +1344,11 @@ var validateTests = []struct {
 		input: map[string]any{"a": 1.0},
 	},
 	{
-		name: "enum mixed comparable and uncomparable values",
+		name: "enum array of interface holding slice",
 		s: &huma.Schema{
-			Enum: []any{[]any{"a"}, "fixed"},
+			Enum: []any{[1]any{[]any{"a"}}},
 		},
-		input: "fixed",
+		input: [1]any{[]any{"a"}},
 	},
 	{
 		name: "const string success",
