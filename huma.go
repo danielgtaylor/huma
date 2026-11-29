@@ -373,7 +373,7 @@ func findHeaders(t reflect.Type) *findResult[*headerInfo] {
 		}
 
 		timeFormat := ""
-		if sf.Type == timeType {
+		if baseType(sf.Type) == timeType {
 			timeFormat = http.TimeFormat
 			if f := sf.Tag.Get("timeFormat"); f != "" {
 				timeFormat = f
