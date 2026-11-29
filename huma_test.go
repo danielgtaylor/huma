@@ -2825,22 +2825,27 @@ Content-Type: text/plain
 			Name: "response-headers",
 			Register: func(t *testing.T, api huma.API) {
 				type Resp struct {
-					Str          string    `header:"str"`
-					Int          int       `header:"int"`
-					Uint         uint      `header:"uint"`
-					Float        float64   `header:"float"`
-					Bool         bool      `header:"bool"`
-					Date         time.Time `header:"date"`
-					Empty        string    `header:"empty"`
-					CustomTime   time.Time `header:"custom-time" timeFormat:"2006-01-02"`
-					WithoutTag   string    // No header tag - SHOULD be set as a header using field name.
-					LastModified time.Time // No header tag - SHOULD be set as a header using field name.
+					Str          string      `header:"str"`
+					Int          int         `header:"int"`
+					Uint         uint        `header:"uint"`
+					Float        float64     `header:"float"`
+					Bool         bool        `header:"bool"`
+					Date         time.Time   `header:"date"`
+					Empty        string      `header:"empty"`
+					CustomTime   time.Time   `header:"custom-time" timeFormat:"2006-01-02"`
+					ZonedDate    time.Time   `header:"zoned-date"`
+					ZonedCustom  time.Time   `header:"zoned-custom" timeFormat:"15:04 -0700"`
+					PtrDate      *time.Time  `header:"ptr-date"`
+					SliceDates   []time.Time `header:"slice-dates"`
+					WithoutTag   string      // No header tag - SHOULD be set as a header using field name.
+					LastModified time.Time   // No header tag - SHOULD be set as a header using field name.
 				}
 
 				huma.Register(api, huma.Operation{
 					Method: http.MethodGet,
 					Path:   "/response-headers",
 				}, func(ctx context.Context, input *struct{}) (*Resp, error) {
+					zoned := time.Date(2023, 1, 1, 13, 0, 0, 0, time.FixedZone("CET", 3600))
 					return &Resp{
 						Str:          "str",
 						Int:          1,
@@ -2849,6 +2854,10 @@ Content-Type: text/plain
 						Bool:         true,
 						Date:         time.Date(2023, 1, 1, 12, 0, 0, 0, time.UTC),
 						CustomTime:   time.Date(2023, 6, 15, 10, 30, 0, 0, time.UTC),
+						ZonedDate:    time.Date(2023, 1, 1, 13, 0, 0, 0, time.FixedZone("CET", 3600)),
+						ZonedCustom:  time.Date(2023, 1, 1, 13, 0, 0, 0, time.FixedZone("CET", 3600)),
+						PtrDate:      &zoned,
+						SliceDates:   []time.Time{zoned, zoned.Add(time.Hour)},
 						WithoutTag:   "without-tag-value",
 						LastModified: time.Date(2023, 6, 15, 10, 30, 0, 0, time.UTC),
 					}, nil
@@ -2884,6 +2893,10 @@ Content-Type: text/plain
 				assert.Equal(t, "Sun, 01 Jan 2023 12:00:00 GMT", resp.Header().Get("Date"))
 				assert.Empty(t, resp.Header().Values("Empty"))
 				assert.Equal(t, "2023-06-15", resp.Header().Get("Custom-Time"))
+				assert.Equal(t, "Sun, 01 Jan 2023 12:00:00 GMT", resp.Header().Get("Zoned-Date"))
+				assert.Equal(t, "13:00 +0100", resp.Header().Get("Zoned-Custom"))
+				assert.Equal(t, "Sun, 01 Jan 2023 12:00:00 GMT", resp.Header().Get("Ptr-Date"))
+				assert.Equal(t, []string{"Sun, 01 Jan 2023 12:00:00 GMT", "Sun, 01 Jan 2023 13:00:00 GMT"}, resp.Header().Values("Slice-Dates"))
 
 				// Surface-level fields without tags should be set using field name.
 				assert.Equal(t, "without-tag-value", resp.Header().Get("WithoutTag"))
