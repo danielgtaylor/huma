@@ -195,8 +195,12 @@ func parseParamLocation(f reflect.StructField, registry Registry) (*paramLocatio
 		}
 		result.explode = &pfi.Explode
 	case f.Tag.Get("header") != "":
+		name, _ := parseHeaderTag(f.Tag.Get("header"))
+		if name == "" {
+			return nil, false
+		}
 		pfi.Loc = "header"
-		pfi.Name = f.Tag.Get("header")
+		pfi.Name = name
 	case f.Tag.Get("form") != "":
 		pfi.Loc = "form"
 		pfi.Name = f.Tag.Get("form")
@@ -255,13 +259,19 @@ func documentParam(op *Operation, pl *paramLocation) {
 }
 
 // findParams walks the struct type t to find all fields tagged as request
-// parameters, building their schemas and registering them on op. It skips
-// anonymous (embedded) fields and the Body field.
+// parameters, building their schemas and registering them on op. Struct fields
+// tagged with `header:",inline"` are traversed recursively. It skips anonymous
+// (embedded) fields and the top-level Body field.
 //
 // Returns a findResult mapping each parameter field's index path to its
 // paramFieldInfo, which is used later during request parsing.
 func findParams(registry Registry, op *Operation, t reflect.Type) *findResult[*paramFieldInfo] {
-	return findInType(t, nil, func(f reflect.StructField) *paramFieldInfo {
+	return findInTypeWith(t, nil, func(f reflect.StructField) *paramFieldInfo {
+		if name, inline := parseHeaderTag(f.Tag.Get("header")); inline {
+			validateInlineHeader(f, name, false)
+			return nil
+		}
+
 		if f.Anonymous {
 			return nil
 		}
@@ -320,7 +330,10 @@ func findParams(registry Registry, op *Operation, t reflect.Type) *findResult[*p
 		}
 
 		return pfi
-	}, false, "Body")
+	}, func(sf reflect.StructField) bool {
+		_, inline := parseHeaderTag(sf.Tag.Get("header"))
+		return inline
+	}, "Body")
 }
 
 // findResolvers searches a given type for resolvers matching a specified resolverType.
@@ -356,18 +369,54 @@ type headerInfo struct {
 	TimeFormat string
 }
 
+// parseHeaderTag splits a `header` struct tag into the header name and whether
+// the `,inline` option is set.
+func parseHeaderTag(tag string) (name string, inline bool) {
+	name, opts, ok := strings.Cut(tag, ",")
+	if !ok {
+		return name, false
+	}
+	for opt := range strings.SplitSeq(opts, ",") {
+		if opt == "inline" {
+			return name, true
+		}
+	}
+	return name, false
+}
+
+// validateInlineHeader panics if a field tagged with `header:",inline"` is not
+// a valid inline header container.
+func validateInlineHeader(sf reflect.StructField, name string, allowPointer bool) {
+	if name != "" {
+		panic("inline header field cannot have a header name")
+	}
+	if t := deref(sf.Type); t.Kind() != reflect.Struct || t == timeType {
+		panic("inline header field must be a struct")
+	}
+	if !allowPointer && sf.Type.Kind() == reflect.Pointer {
+		panic("pointers are not supported for form/header/path/query parameters")
+	}
+}
+
 // findHeaders extracts header-related metadata from a given struct type using reflection.
 // It returns a findResult containing headerInfo for fields tagged with "header" or
-// defaulting to field names. Embedded fields or fields named "Status" and "Body" are
-// ignored.
+// defaulting to field names. Struct fields tagged with `header:",inline"` are traversed
+// recursively. Embedded fields or fields named "Status" and "Body" are ignored at the
+// top level.
 func findHeaders(t reflect.Type) *findResult[*headerInfo] {
-	return findInType(t, nil, func(sf reflect.StructField) *headerInfo {
+	return findInTypeWith(t, nil, func(sf reflect.StructField) *headerInfo {
+		name, inline := parseHeaderTag(sf.Tag.Get("header"))
+		if inline {
+			validateInlineHeader(sf, name, true)
+			return nil
+		}
+
 		// Ignore embedded fields.
 		if sf.Anonymous {
 			return nil
 		}
 
-		header := sf.Tag.Get("header")
+		header := name
 		if header == "" {
 			header = sf.Name
 		}
@@ -381,7 +430,10 @@ func findHeaders(t reflect.Type) *findResult[*headerInfo] {
 		}
 
 		return &headerInfo{sf, header, timeFormat}
-	}, false, "Status", "Body")
+	}, func(sf reflect.StructField) bool {
+		_, inline := parseHeaderTag(sf.Tag.Get("header"))
+		return inline
+	}, "Status", "Body")
 }
 
 type findResultPath[T comparable] struct {
@@ -421,7 +473,9 @@ func (r *findResult[T]) every(current reflect.Value, path []int, v T, f func(ref
 		return
 	}
 
-	current = reflect.Indirect(current)
+	for current.Kind() == reflect.Pointer {
+		current = current.Elem()
+	}
 	if current.Kind() == reflect.Invalid {
 		// Indirect may have resulted in no value, for example an optional field
 		// that's a pointer may have been omitted; just ignore it.
@@ -497,7 +551,8 @@ func (r *findResult[T]) everyPB(current reflect.Value, path []int, pb *PathBuffe
 	case reflect.Struct:
 		field := current.Type().Field(path[0])
 		pops := 0
-		if !field.Anonymous {
+		header, headerInline := parseHeaderTag(field.Tag.Get("header"))
+		if !field.Anonymous && !(headerInline && pb.Len() == 0) {
 			// The path name can come from one of four places: path parameter,
 			// query parameter, header parameter, or body field.
 			// TODO: pre-compute type/field names? Could save a few allocations.
@@ -510,7 +565,7 @@ func (r *findResult[T]) everyPB(current reflect.Value, path []int, pb *PathBuffe
 				pb.Push("query")
 				pb.Push(query)
 				pops++
-			} else if header := field.Tag.Get("header"); header != "" && pb.Len() == 0 {
+			} else if header != "" && pb.Len() == 0 {
 				pb.Push("header")
 				pb.Push(header)
 				pops++
@@ -559,12 +614,21 @@ func (r *findResult[T]) EveryPB(pb *PathBuffer, v reflect.Value, f func(reflect.
 	}
 }
 
+// findNodeKey identifies a cached node in findInTypeWith. The same struct type
+// may be visited both with ignore active (at the root or through embedded
+// structs) and without ignore (inside a named inline field), so both must be
+// cached independently.
+type findNodeKey struct {
+	typ         reflect.Type
+	applyIgnore bool
+}
+
 // findNode caches the callback results for one type, so each callback runs
 // once per type or field however many paths reach it.
 type findNode[T comparable] struct {
 	match  T
 	fields []findField[T]
-	elem   reflect.Type
+	elem   findNodeKey
 	// Set when a match is reachable, so the walk can skip everything else.
 	live bool
 }
@@ -572,7 +636,7 @@ type findNode[T comparable] struct {
 type findField[T comparable] struct {
 	index int
 	match T
-	typ   reflect.Type // Nil when the walk doesn't descend into the field.
+	child findNodeKey // typ is nil when the walk doesn't descend into the field.
 }
 
 // findInType returns the path to every match under t. Paths are only walked
@@ -580,30 +644,38 @@ type findField[T comparable] struct {
 // paths would otherwise make this exponential. Matches reachable along many
 // paths still are, as each path is recorded.
 func findInType[T comparable](t reflect.Type, onType func(reflect.Type) T, onField func(reflect.StructField) T, recurseFields bool, ignore ...string) *findResult[T] {
-	var zero T
-	nodes := map[reflect.Type]*findNode[T]{}
+	var recurseField func(reflect.StructField) bool
+	if recurseFields {
+		recurseField = func(reflect.StructField) bool { return true }
+	}
+	return findInTypeWith(t, onType, onField, recurseField, ignore...)
+}
 
-	var build func(t reflect.Type)
-	build = func(t reflect.Type) {
-		if nodes[t] != nil {
+func findInTypeWith[T comparable](t reflect.Type, onType func(reflect.Type) T, onField func(reflect.StructField) T, recurseField func(reflect.StructField) bool, ignore ...string) *findResult[T] {
+	var zero T
+	nodes := map[findNodeKey]*findNode[T]{}
+
+	var build func(key findNodeKey)
+	build = func(key findNodeKey) {
+		if nodes[key] != nil {
 			return
 		}
 		n := &findNode[T]{}
-		nodes[t] = n
+		nodes[key] = n
 
 		if onType != nil {
-			n.match = onType(t)
+			n.match = onType(key.typ)
 		}
 		n.live = n.match != zero
 
-		switch t.Kind() {
+		switch key.typ.Kind() {
 		case reflect.Struct:
-			n.fields = make([]findField[T], 0, t.NumField())
-			for i := range t.NumField() {
-				sf := t.Field(i)
+			n.fields = make([]findField[T], 0, key.typ.NumField())
+			for i := range key.typ.NumField() {
+				sf := key.typ.Field(i)
 				// A type that matched itself still has its named fields checked,
 				// but not its embedded ones.
-				if !sf.IsExported() || slices.Contains(ignore, sf.Name) || (sf.Anonymous && n.match != zero) {
+				if !sf.IsExported() || (key.applyIgnore && slices.Contains(ignore, sf.Name)) || (sf.Anonymous && n.match != zero) {
 					continue
 				}
 				f := findField[T]{index: i}
@@ -612,20 +684,26 @@ func findInType[T comparable](t reflect.Type, onType func(reflect.Type) T, onFie
 					n.live = n.live || f.match != zero
 				}
 				// Always descend into embedded structs and fields which are not
-				// structs; named struct fields only with `recurseFields`.
-				if sf.Anonymous || recurseFields || baseType(sf.Type).Kind() != reflect.Struct {
-					f.typ = deref(sf.Type)
-					build(f.typ)
+				// structs; named struct fields only when `recurseField` allows it.
+				if sf.Anonymous || (recurseField != nil && recurseField(sf)) || baseType(sf.Type).Kind() != reflect.Struct {
+					f.child = findNodeKey{
+						typ:         deref(sf.Type),
+						applyIgnore: key.applyIgnore && sf.Anonymous,
+					}
+					build(f.child)
 				}
 				n.fields = append(n.fields, f)
 			}
 		case reflect.Slice, reflect.Array, reflect.Map:
-			n.elem = deref(t.Elem())
+			n.elem = findNodeKey{typ: deref(key.typ.Elem())}
 			build(n.elem)
 		}
 	}
-	t = deref(t)
-	build(t)
+	root := findNodeKey{
+		typ:         deref(t),
+		applyIgnore: len(ignore) > 0,
+	}
+	build(root)
 
 	// Spread liveness to every type that can reach a match. Each pass covers at
 	// least one more level, so this is O(types * depth), which avoids tracking
@@ -636,29 +714,29 @@ func findInType[T comparable](t reflect.Type, onType func(reflect.Type) T, onFie
 			if n.live {
 				continue
 			}
-			n.live = n.elem != nil && nodes[n.elem].live
+			n.live = n.elem.typ != nil && nodes[n.elem].live
 			for _, f := range n.fields {
-				n.live = n.live || (f.typ != nil && nodes[f.typ].live)
+				n.live = n.live || (f.child.typ != nil && nodes[f.child].live)
 			}
 			changed = changed || n.live
 		}
 	}
 
 	result := &findResult[T]{}
-	if !nodes[t].live {
+	if !nodes[root].live {
 		return result
 	}
 	onPath := map[reflect.Type]struct{}{}
-	var walk func(t reflect.Type, path []int)
-	walk = func(t reflect.Type, path []int) {
-		n := nodes[t]
+	var walk func(key findNodeKey, path []int)
+	walk = func(key findNodeKey, path []int) {
+		n := nodes[key]
 		if !n.live {
 			return
 		}
 		if n.match != zero {
 			result.Paths = append(result.Paths, findResultPath[T]{path, n.match})
 		}
-		if n.elem != nil {
+		if n.elem.typ != nil {
 			// Record that the match is inside the collection rather than on the
 			// collection's own type, so the walkers know to descend into elements.
 			// Both can match, e.g. `type Items []Item` where each has a resolver,
@@ -669,23 +747,23 @@ func findInType[T comparable](t reflect.Type, onType func(reflect.Type) T, onFie
 
 		// Only structs stop a cycle, so in `Item{Children []Item}` the struct is
 		// reached (and its own match recorded) once more before stopping.
-		if _, ok := onPath[t]; ok {
+		if _, ok := onPath[key.typ]; ok {
 			return
 		}
-		onPath[t] = struct{}{}
-		defer delete(onPath, t)
+		onPath[key.typ] = struct{}{}
+		defer delete(onPath, key.typ)
 
 		for _, f := range n.fields {
 			fi := append(append([]int{}, path...), f.index)
 			if f.match != zero {
 				result.Paths = append(result.Paths, findResultPath[T]{fi, f.match})
 			}
-			if f.typ != nil {
-				walk(f.typ, fi)
+			if f.child.typ != nil {
+				walk(f.child, fi)
 			}
 		}
 	}
-	walk(t, []int{})
+	walk(root, []int{})
 
 	return result
 }
@@ -1365,7 +1443,9 @@ func register(api API, op Operation, inputType, outputType reflect.Type, newInpu
 		ct := ""
 		vo := reflect.ValueOf(output).Elem()
 		outHeaders.Every(vo, func(f reflect.Value, info *headerInfo) {
-			f = reflect.Indirect(f)
+			for f.Kind() == reflect.Pointer {
+				f = f.Elem()
+			}
 			if f.Kind() == reflect.Invalid {
 				return
 			}
