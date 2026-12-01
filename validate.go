@@ -458,6 +458,18 @@ func toFloat64(v any) (float64, bool) {
 	}
 }
 
+// toString returns the underlying value of a string or named string type.
+func toString(v any) (string, bool) {
+	if s, ok := v.(string); ok {
+		return s, true
+	}
+	value := reflect.ValueOf(v)
+	if value.Kind() == reflect.String {
+		return value.String(), true
+	}
+	return "", false
+}
+
 // Validate an input value against a schema, collecting errors in the validation
 // result object. If successful, `res.Errors` will be empty. It is suggested
 // to use a `sync.Pool` to reuse the PathBuffer and ValidateResult objects,
@@ -684,6 +696,16 @@ func Validate(r Registry, s *Schema, path *PathBuffer, mode ValidateMode, v any,
 				found = slices.ContainsFunc(s.Enum, func(e any) bool {
 					ev, ok := toFloat64(e)
 					return ok && ev == num
+				})
+			}
+		} else if !found && s.Type == TypeString {
+			// String enums may likewise hold a named string type (e.g. typed
+			// constants set by a SchemaTransformer), while the parsed value is
+			// a plain string, so compare the underlying string values.
+			if str, ok := toString(v); ok {
+				found = slices.ContainsFunc(s.Enum, func(e any) bool {
+					es, ok := toString(e)
+					return ok && es == str
 				})
 			}
 		}
