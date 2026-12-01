@@ -5497,3 +5497,736 @@ func TestMiddlewareDoesNotRunForUnmatchedRoute(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, res.Code)
 	assert.True(t, ran, "middleware should run for a matched route")
 }
+
+type inlineHeaderResp[B any, H any] struct {
+	Body   B `json:",inline" doc:",inline"`
+	Header H `json:",inline" header:",inline" doc:",inline"`
+}
+
+type inlineHeaderPtrResp[B any, H any] struct {
+	Body   B
+	Header *H `header:",inline"`
+}
+
+type inlineHeaderCyclic struct {
+	XVal string              `header:"X-Val"`
+	Next *inlineHeaderCyclic `header:",inline"`
+}
+
+func TestResponseInlineHeaders(t *testing.T) {
+	t.Run("generic wrapper with struct headers", func(t *testing.T) {
+		type respBody struct {
+			Message string `json:"message"`
+		}
+		type customHeaders struct {
+			XCustom      string        `header:"X-Custom"`
+			XCount       int           `header:"X-Count"`
+			LastModified time.Time     `header:"Last-Modified"`
+			SetCookie    []http.Cookie `header:"Set-Cookie"`
+			PlainHeader  string
+		}
+
+		_, api := humatest.New(t)
+		huma.Get(api, "/generic", func(ctx context.Context, input *struct{}) (*inlineHeaderResp[respBody, customHeaders], error) {
+			return &inlineHeaderResp[respBody, customHeaders]{
+				Body: respBody{Message: "ok"},
+				Header: customHeaders{
+					XCustom:      "hello",
+					XCount:       42,
+					LastModified: time.Date(2023, 6, 15, 10, 30, 0, 0, time.UTC),
+					SetCookie: []http.Cookie{
+						{Name: "a", Value: "1"},
+						{Name: "b", Value: "2"},
+					},
+					PlainHeader: "plain-val",
+				},
+			}, nil
+		})
+
+		headers := api.OpenAPI().Paths["/generic"].Get.Responses["200"].Headers
+		require.NotNil(t, headers["X-Custom"])
+		assert.Equal(t, "string", headers["X-Custom"].Schema.Type)
+		require.NotNil(t, headers["X-Count"])
+		assert.Equal(t, "integer", headers["X-Count"].Schema.Type)
+		require.NotNil(t, headers["Last-Modified"])
+		assert.Equal(t, "string", headers["Last-Modified"].Schema.Type)
+		require.NotNil(t, headers["Set-Cookie"])
+		assert.Equal(t, "string", headers["Set-Cookie"].Schema.Type)
+		require.NotNil(t, headers["PlainHeader"])
+		assert.Equal(t, "string", headers["PlainHeader"].Schema.Type)
+		assert.Nil(t, headers[",inline"])
+		assert.Nil(t, headers["Header"])
+
+		resp := api.Get("/generic")
+		assert.Equal(t, http.StatusOK, resp.Code)
+		assert.JSONEq(t, `{"message":"ok"}`, resp.Body.String())
+		assert.Equal(t, "hello", resp.Header().Get("X-Custom"))
+		assert.Equal(t, "42", resp.Header().Get("X-Count"))
+		assert.Equal(t, "Thu, 15 Jun 2023 10:30:00 GMT", resp.Header().Get("Last-Modified"))
+		assert.Equal(t, []string{"a=1", "b=2"}, resp.Header().Values("Set-Cookie"))
+		assert.Equal(t, "plain-val", resp.Header().Get("PlainHeader"))
+		assert.Empty(t, resp.Header().Values(",inline"))
+	})
+
+	t.Run("pointer to struct non-nil and nil", func(t *testing.T) {
+		type respBody struct {
+			OK bool `json:"ok"`
+		}
+		type customHeaders struct {
+			XToken string `header:"X-Token"`
+		}
+
+		_, api := humatest.New(t)
+		huma.Get(api, "/ptr-set", func(ctx context.Context, input *struct{}) (*inlineHeaderPtrResp[respBody, customHeaders], error) {
+			return &inlineHeaderPtrResp[respBody, customHeaders]{
+				Body:   respBody{OK: true},
+				Header: &customHeaders{XToken: "secret"},
+			}, nil
+		})
+		huma.Get(api, "/ptr-nil", func(ctx context.Context, input *struct{}) (*inlineHeaderPtrResp[respBody, customHeaders], error) {
+			return &inlineHeaderPtrResp[respBody, customHeaders]{
+				Body:   respBody{OK: true},
+				Header: nil,
+			}, nil
+		})
+
+		headers := api.OpenAPI().Paths["/ptr-set"].Get.Responses["200"].Headers
+		require.NotNil(t, headers["X-Token"])
+		assert.Nil(t, headers[",inline"])
+
+		resp := api.Get("/ptr-set")
+		assert.Equal(t, http.StatusOK, resp.Code)
+		assert.Equal(t, "secret", resp.Header().Get("X-Token"))
+
+		respNil := api.Get("/ptr-nil")
+		assert.Equal(t, http.StatusOK, respNil.Code)
+		assert.Empty(t, respNil.Header().Values("X-Token"))
+	})
+
+	t.Run("double pointer to struct", func(t *testing.T) {
+		type respBody struct {
+			OK bool `json:"ok"`
+		}
+		type customHeaders struct {
+			XToken string `header:"X-Token"`
+		}
+
+		_, api := humatest.New(t)
+		huma.Get(api, "/dptr-set", func(ctx context.Context, input *struct{}) (*inlineHeaderPtrResp[respBody, *customHeaders], error) {
+			h := &customHeaders{XToken: "nested-ptr"}
+			return &inlineHeaderPtrResp[respBody, *customHeaders]{
+				Body:   respBody{OK: true},
+				Header: &h,
+			}, nil
+		})
+		huma.Get(api, "/dptr-nil", func(ctx context.Context, input *struct{}) (*inlineHeaderPtrResp[respBody, *customHeaders], error) {
+			var h *customHeaders
+			return &inlineHeaderPtrResp[respBody, *customHeaders]{
+				Body:   respBody{OK: true},
+				Header: &h,
+			}, nil
+		})
+
+		resp := api.Get("/dptr-set")
+		assert.Equal(t, http.StatusOK, resp.Code)
+		assert.Equal(t, "nested-ptr", resp.Header().Get("X-Token"))
+
+		respNil := api.Get("/dptr-nil")
+		assert.Equal(t, http.StatusOK, respNil.Code)
+		assert.Empty(t, respNil.Header().Values("X-Token"))
+	})
+
+	t.Run("empty struct headers", func(t *testing.T) {
+		type respBody struct {
+			OK bool `json:"ok"`
+		}
+
+		_, api := humatest.New(t)
+		huma.Get(api, "/empty-headers", func(ctx context.Context, input *struct{}) (*inlineHeaderResp[respBody, struct{}], error) {
+			return &inlineHeaderResp[respBody, struct{}]{
+				Body: respBody{OK: true},
+			}, nil
+		})
+
+		headers := api.OpenAPI().Paths["/empty-headers"].Get.Responses["200"].Headers
+		assert.Empty(t, headers)
+
+		resp := api.Get("/empty-headers")
+		assert.Equal(t, http.StatusOK, resp.Code)
+		assert.JSONEq(t, `{"ok":true}`, resp.Body.String())
+		assert.Empty(t, resp.Header().Values(",inline"))
+	})
+
+	t.Run("nested inline headers two levels deep", func(t *testing.T) {
+		type innerHeaders struct {
+			XInner string `header:"X-Inner"`
+		}
+		type outerHeaders struct {
+			XOuter string        `header:"X-Outer"`
+			Inner  innerHeaders  `header:",inline"`
+			Opt    *innerHeaders `header:",inline"`
+		}
+		type resp struct {
+			Header outerHeaders `header:",inline"`
+		}
+
+		_, api := humatest.New(t)
+		huma.Get(api, "/nested-inline", func(ctx context.Context, input *struct{}) (*resp, error) {
+			return &resp{
+				Header: outerHeaders{
+					XOuter: "outer-val",
+					Inner:  innerHeaders{XInner: "inner-val"},
+					Opt:    nil,
+				},
+			}, nil
+		})
+
+		headers := api.OpenAPI().Paths["/nested-inline"].Get.Responses["204"].Headers
+		require.NotNil(t, headers["X-Outer"])
+		require.NotNil(t, headers["X-Inner"])
+		assert.Nil(t, headers[",inline"])
+
+		res := api.Get("/nested-inline")
+		assert.Equal(t, http.StatusNoContent, res.Code)
+		assert.Equal(t, "outer-val", res.Header().Get("X-Outer"))
+		assert.Equal(t, "inner-val", res.Header().Get("X-Inner"))
+	})
+
+	t.Run("inline with embedded struct and hidden tags", func(t *testing.T) {
+		type EmbeddedHeaders struct {
+			XEmbedded string `header:"X-Embedded"`
+		}
+		type customHeaders struct {
+			EmbeddedHeaders
+			XVisible string `header:"X-Visible"`
+			XHidden  string `header:"X-Hidden" hidden:"true"`
+		}
+		type hiddenGroup struct {
+			XGroupHidden string `header:"X-Group-Hidden"`
+		}
+		type resp struct {
+			Header customHeaders `header:",inline"`
+			Hidden hiddenGroup   `header:",inline" hidden:"true"`
+		}
+
+		_, api := humatest.New(t)
+		huma.Get(api, "/inline-embedded-hidden", func(ctx context.Context, input *struct{}) (*resp, error) {
+			return &resp{
+				Header: customHeaders{
+					EmbeddedHeaders: EmbeddedHeaders{XEmbedded: "emb"},
+					XVisible:        "vis",
+					XHidden:         "hid",
+				},
+				Hidden: hiddenGroup{XGroupHidden: "ghid"},
+			}, nil
+		})
+
+		headers := api.OpenAPI().Paths["/inline-embedded-hidden"].Get.Responses["204"].Headers
+		require.NotNil(t, headers["X-Embedded"])
+		require.NotNil(t, headers["X-Visible"])
+		assert.Nil(t, headers["X-Hidden"])
+		assert.Nil(t, headers["X-Group-Hidden"])
+
+		res := api.Get("/inline-embedded-hidden")
+		assert.Equal(t, http.StatusNoContent, res.Code)
+		assert.Equal(t, "emb", res.Header().Get("X-Embedded"))
+		assert.Equal(t, "vis", res.Header().Get("X-Visible"))
+		assert.Equal(t, "hid", res.Header().Get("X-Hidden"))
+		assert.Equal(t, "ghid", res.Header().Get("X-Group-Hidden"))
+	})
+
+	t.Run("inline Content-Type header overrides negotiation", func(t *testing.T) {
+		type ctHeaders struct {
+			ContentType string `header:"Content-Type"`
+		}
+
+		_, api := humatest.New(t)
+		huma.Get(api, "/inline-ct", func(ctx context.Context, input *struct{}) (*inlineHeaderResp[[]byte, ctHeaders], error) {
+			return &inlineHeaderResp[[]byte, ctHeaders]{
+				Header: ctHeaders{ContentType: "text/plain"},
+				Body:   []byte("hello"),
+			}, nil
+		})
+
+		headers := api.OpenAPI().Paths["/inline-ct"].Get.Responses["200"].Headers
+		require.NotNil(t, headers["Content-Type"])
+
+		res := api.Get("/inline-ct")
+		assert.Equal(t, http.StatusOK, res.Code)
+		assert.Equal(t, "text/plain", res.Header().Get("Content-Type"))
+		assert.Equal(t, "hello", res.Body.String())
+	})
+
+	t.Run("cyclic inline header struct terminates", func(t *testing.T) {
+		_, api := humatest.New(t)
+		huma.Get(api, "/cyclic", func(ctx context.Context, input *struct{}) (*inlineHeaderCyclic, error) {
+			return &inlineHeaderCyclic{
+				XVal: "top",
+				Next: &inlineHeaderCyclic{XVal: "nested"},
+			}, nil
+		})
+
+		headers := api.OpenAPI().Paths["/cyclic"].Get.Responses["204"].Headers
+		require.NotNil(t, headers["X-Val"])
+		assert.Nil(t, headers[",inline"])
+
+		res := api.Get("/cyclic")
+		assert.Equal(t, http.StatusNoContent, res.Code)
+		assert.Equal(t, "top", res.Header().Get("X-Val"))
+	})
+
+	t.Run("non-struct inline header panics", func(t *testing.T) {
+		type myHeaders struct {
+			XCustom string `header:"X-Custom"`
+		}
+
+		t.Run("string", func(t *testing.T) {
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "inline header field must be a struct", func() {
+				huma.Get(api, "/bad-str", func(ctx context.Context, input *struct{}) (*inlineHeaderResp[struct{}, string], error) {
+					return nil, nil
+				})
+			})
+		})
+
+		t.Run("pointer to string", func(t *testing.T) {
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "inline header field must be a struct", func() {
+				huma.Get(api, "/bad-ptr", func(ctx context.Context, input *struct{}) (*inlineHeaderResp[struct{}, *string], error) {
+					return nil, nil
+				})
+			})
+		})
+
+		t.Run("slice of structs", func(t *testing.T) {
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "inline header field must be a struct", func() {
+				huma.Get(api, "/bad-slice", func(ctx context.Context, input *struct{}) (*inlineHeaderResp[struct{}, []myHeaders], error) {
+					return nil, nil
+				})
+			})
+		})
+
+		t.Run("map", func(t *testing.T) {
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "inline header field must be a struct", func() {
+				huma.Get(api, "/bad-map", func(ctx context.Context, input *struct{}) (*inlineHeaderResp[struct{}, map[string]string], error) {
+					return nil, nil
+				})
+			})
+		})
+
+		t.Run("any interface", func(t *testing.T) {
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "inline header field must be a struct", func() {
+				huma.Get(api, "/bad-any", func(ctx context.Context, input *struct{}) (*inlineHeaderResp[struct{}, any], error) {
+					return nil, nil
+				})
+			})
+		})
+
+		t.Run("time.Time", func(t *testing.T) {
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "inline header field must be a struct", func() {
+				huma.Get(api, "/bad-time", func(ctx context.Context, input *struct{}) (*inlineHeaderResp[struct{}, time.Time], error) {
+					return nil, nil
+				})
+			})
+		})
+
+		t.Run("pointer to time.Time", func(t *testing.T) {
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "inline header field must be a struct", func() {
+				huma.Get(api, "/bad-time-ptr", func(ctx context.Context, input *struct{}) (*inlineHeaderResp[struct{}, *time.Time], error) {
+					return nil, nil
+				})
+			})
+		})
+
+		t.Run("inline with explicit header name", func(t *testing.T) {
+			type namedInline struct {
+				Header myHeaders `header:"X-Bad,inline"`
+			}
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "inline header field cannot have a header name", func() {
+				huma.Get(api, "/bad-named", func(ctx context.Context, input *struct{}) (*namedInline, error) {
+					return nil, nil
+				})
+			})
+		})
+	})
+
+	t.Run("Status and Body fields inside inline headers are not ignored", func(t *testing.T) {
+		type respBody struct {
+			Message string `json:"message"`
+		}
+		type headersWithReservedNames struct {
+			Status string `header:"X-Status"`
+			Body   string `header:"X-Body-Hash"`
+		}
+		type outputWithStatus struct {
+			Status int
+			Body   respBody
+			Header headersWithReservedNames `header:",inline"`
+		}
+
+		_, api := humatest.New(t)
+		huma.Get(api, "/reserved-names", func(ctx context.Context, input *struct{}) (*outputWithStatus, error) {
+			return &outputWithStatus{
+				Status: http.StatusCreated,
+				Body:   respBody{Message: "created"},
+				Header: headersWithReservedNames{
+					Status: "ok-status",
+					Body:   "sha256:abc",
+				},
+			}, nil
+		})
+
+		headers := api.OpenAPI().Paths["/reserved-names"].Get.Responses["200"].Headers
+		require.NotNil(t, headers["X-Status"])
+		assert.Equal(t, "string", headers["X-Status"].Schema.Type)
+		require.NotNil(t, headers["X-Body-Hash"])
+		assert.Equal(t, "string", headers["X-Body-Hash"].Schema.Type)
+
+		res := api.Get("/reserved-names")
+		assert.Equal(t, http.StatusCreated, res.Code)
+		assert.JSONEq(t, `{"message":"created"}`, res.Body.String())
+		assert.Equal(t, "ok-status", res.Header().Get("X-Status"))
+		assert.Equal(t, "sha256:abc", res.Header().Get("X-Body-Hash"))
+	})
+
+	t.Run("same struct type embedded and inline caches ignore state independently", func(t *testing.T) {
+		type SharedHeaders struct {
+			Status string `header:"X-Status"`
+			Body   string `header:"X-Body-Hash"`
+			XOther string `header:"X-Other"`
+		}
+		type respBody struct {
+			OK bool `json:"ok"`
+		}
+		type output struct {
+			Status int
+			Body   respBody
+			SharedHeaders
+			Inline SharedHeaders `header:",inline"`
+		}
+
+		_, api := humatest.New(t)
+		huma.Get(api, "/shared-cache", func(ctx context.Context, input *struct{}) (*output, error) {
+			return &output{
+				Status: http.StatusAccepted,
+				Body:   respBody{OK: true},
+				SharedHeaders: SharedHeaders{
+					Status: "ignored-embedded-status",
+					Body:   "ignored-embedded-body",
+					XOther: "from-embedded",
+				},
+				Inline: SharedHeaders{
+					Status: "from-inline-status",
+					Body:   "from-inline-body",
+					XOther: "from-inline",
+				},
+			}, nil
+		})
+
+		headers := api.OpenAPI().Paths["/shared-cache"].Get.Responses["200"].Headers
+		require.NotNil(t, headers["X-Status"])
+		require.NotNil(t, headers["X-Body-Hash"])
+		require.NotNil(t, headers["X-Other"])
+
+		res := api.Get("/shared-cache")
+		assert.Equal(t, http.StatusAccepted, res.Code)
+		assert.JSONEq(t, `{"ok":true}`, res.Body.String())
+		assert.Equal(t, "from-inline-status", res.Header().Get("X-Status"))
+		assert.Equal(t, "from-inline-body", res.Header().Get("X-Body-Hash"))
+		assert.Equal(t, "from-inline", res.Header().Get("X-Other"))
+	})
+
+	t.Run("embedded struct inside inline headers preserves Status and Body", func(t *testing.T) {
+		type EmbeddedReserved struct {
+			Status string `header:"X-Embedded-Status"`
+			Body   string `header:"X-Embedded-Body"`
+		}
+		type outerHeaders struct {
+			EmbeddedReserved
+		}
+		type respBody struct {
+			OK bool `json:"ok"`
+		}
+
+		_, api := humatest.New(t)
+		huma.Get(api, "/embedded-in-inline", func(ctx context.Context, input *struct{}) (*inlineHeaderResp[respBody, outerHeaders], error) {
+			return &inlineHeaderResp[respBody, outerHeaders]{
+				Body: respBody{OK: true},
+				Header: outerHeaders{
+					EmbeddedReserved: EmbeddedReserved{
+						Status: "emb-status",
+						Body:   "emb-body",
+					},
+				},
+			}, nil
+		})
+
+		headers := api.OpenAPI().Paths["/embedded-in-inline"].Get.Responses["200"].Headers
+		require.NotNil(t, headers["X-Embedded-Status"])
+		require.NotNil(t, headers["X-Embedded-Body"])
+
+		res := api.Get("/embedded-in-inline")
+		assert.Equal(t, http.StatusOK, res.Code)
+		assert.Equal(t, "emb-status", res.Header().Get("X-Embedded-Status"))
+		assert.Equal(t, "emb-body", res.Header().Get("X-Embedded-Body"))
+	})
+
+	t.Run("unexported and pointer scalar fields inside inline headers", func(t *testing.T) {
+		type respBody struct {
+			OK bool `json:"ok"`
+		}
+		type mixedHeaders struct {
+			internal string  `header:"X-Internal"`
+			Set      *string `header:"X-Set"`
+			Unset    *string `header:"X-Unset"`
+		}
+
+		val := "present"
+		_, api := humatest.New(t)
+		huma.Get(api, "/mixed-inline", func(ctx context.Context, input *struct{}) (*inlineHeaderResp[respBody, mixedHeaders], error) {
+			return &inlineHeaderResp[respBody, mixedHeaders]{
+				Body: respBody{OK: true},
+				Header: mixedHeaders{
+					internal: "secret",
+					Set:      &val,
+					Unset:    nil,
+				},
+			}, nil
+		})
+
+		headers := api.OpenAPI().Paths["/mixed-inline"].Get.Responses["200"].Headers
+		assert.Nil(t, headers["X-Internal"])
+		assert.Nil(t, headers["internal"])
+		require.NotNil(t, headers["X-Set"])
+		assert.Equal(t, "string", headers["X-Set"].Schema.Type)
+		require.NotNil(t, headers["X-Unset"])
+		assert.Equal(t, "string", headers["X-Unset"].Schema.Type)
+
+		res := api.Get("/mixed-inline")
+		assert.Equal(t, http.StatusOK, res.Code)
+		assert.Empty(t, res.Header().Values("X-Internal"))
+		assert.Equal(t, "present", res.Header().Get("X-Set"))
+		assert.Empty(t, res.Header().Values("X-Unset"))
+	})
+}
+
+type inlineHeaderReq[B any, H any] struct {
+	Body   B
+	Header H `header:",inline"`
+}
+
+type inlineInputResolverHeaders struct {
+	Token string `header:"X-Token"`
+}
+
+func (h *inlineInputResolverHeaders) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
+	if h.Token == "bad" {
+		return []error{&huma.ErrorDetail{
+			Location: prefix.With("header.X-Token"),
+			Message:  "invalid token",
+			Value:    h.Token,
+		}}
+	}
+	return nil
+}
+
+var _ huma.ResolverWithPath = (*inlineInputResolverHeaders)(nil)
+
+func TestRequestInlineHeaders(t *testing.T) {
+	t.Run("generic wrapper with struct headers and Body field inside H", func(t *testing.T) {
+		type reqBody struct {
+			Message string `json:"message"`
+		}
+		type customHeaders struct {
+			internal   string    `header:"X-Internal"`
+			XCustom    string    `header:"X-Custom" required:"true" minLength:"3"`
+			XCount     int       `header:"X-Count" default:"7"`
+			IfModSince time.Time `header:"If-Modified-Since"`
+			Body       string    `header:"X-Body-Hash"`
+			NotAHeader string
+		}
+
+		var gotBody reqBody
+		var gotHeaders customHeaders
+
+		_, api := humatest.New(t)
+		huma.Post(api, "/req-generic", func(ctx context.Context, input *inlineHeaderReq[reqBody, customHeaders]) (*struct{}, error) {
+			gotBody = input.Body
+			gotHeaders = input.Header
+			return nil, nil
+		})
+
+		op := api.OpenAPI().Paths["/req-generic"].Post
+		require.NotNil(t, op.RequestBody)
+		require.NotNil(t, op.RequestBody.Content["application/json"])
+
+		paramByName := map[string]*huma.Param{}
+		for _, p := range op.Parameters {
+			paramByName[p.Name] = p
+		}
+		require.NotNil(t, paramByName["X-Custom"])
+		assert.Equal(t, "header", paramByName["X-Custom"].In)
+		assert.True(t, paramByName["X-Custom"].Required)
+		require.NotNil(t, paramByName["X-Count"])
+		assert.Equal(t, "header", paramByName["X-Count"].In)
+		require.NotNil(t, paramByName["If-Modified-Since"])
+		assert.Equal(t, "header", paramByName["If-Modified-Since"].In)
+		require.NotNil(t, paramByName["X-Body-Hash"])
+		assert.Equal(t, "header", paramByName["X-Body-Hash"].In)
+		assert.Nil(t, paramByName[",inline"])
+		assert.Nil(t, paramByName["X-Internal"])
+		assert.Nil(t, paramByName["NotAHeader"])
+
+		resp := api.Post("/req-generic",
+			"X-Custom: hello",
+			"If-Modified-Since: Thu, 15 Jun 2023 10:30:00 GMT",
+			"X-Body-Hash: sha256:xyz",
+			"X-Internal: ignored",
+			map[string]any{"message": "ping"},
+		)
+		assert.Equal(t, http.StatusNoContent, resp.Code, resp.Body.String())
+		assert.Equal(t, "ping", gotBody.Message)
+		assert.Equal(t, "hello", gotHeaders.XCustom)
+		assert.Equal(t, 7, gotHeaders.XCount)
+		assert.Equal(t, time.Date(2023, 6, 15, 10, 30, 0, 0, time.UTC), gotHeaders.IfModSince)
+		assert.Equal(t, "sha256:xyz", gotHeaders.Body)
+		assert.Empty(t, gotHeaders.internal)
+		assert.Empty(t, gotHeaders.NotAHeader)
+
+		// Validation error on required/minLength inline header produces clean PathBuffer location.
+		respInvalid := api.Post("/req-generic",
+			"X-Custom: ab",
+			map[string]any{"message": "ping"},
+		)
+		assert.Equal(t, http.StatusUnprocessableEntity, respInvalid.Code, respInvalid.Body.String())
+		assert.Contains(t, respInvalid.Body.String(), `"location":"header.X-Custom"`)
+	})
+
+	t.Run("nested inline headers two levels deep and ResolverWithPath everyPB", func(t *testing.T) {
+		type innerHeaders struct {
+			DeepCount IntNot3 `header:"X-Deep-Count"`
+		}
+		type outerHeaders struct {
+			OuterCount IntNot3      `header:"X-Outer-Count"`
+			Inner      innerHeaders `header:",inline"`
+		}
+		type req struct {
+			Header outerHeaders `header:",inline"`
+		}
+
+		var gotOuter, gotDeep IntNot3
+		_, api := humatest.New(t)
+		huma.Get(api, "/req-nested", func(ctx context.Context, input *req) (*struct{}, error) {
+			gotOuter = input.Header.OuterCount
+			gotDeep = input.Header.Inner.DeepCount
+			return nil, nil
+		})
+
+		op := api.OpenAPI().Paths["/req-nested"].Get
+		paramByName := map[string]*huma.Param{}
+		for _, p := range op.Parameters {
+			paramByName[p.Name] = p
+		}
+		require.NotNil(t, paramByName["X-Outer-Count"])
+		require.NotNil(t, paramByName["X-Deep-Count"])
+		assert.Nil(t, paramByName[",inline"])
+
+		okResp := api.Get("/req-nested", "X-Outer-Count: 4", "X-Deep-Count: 5")
+		assert.Equal(t, http.StatusNoContent, okResp.Code, okResp.Body.String())
+		assert.Equal(t, IntNot3(4), gotOuter)
+		assert.Equal(t, IntNot3(5), gotDeep)
+
+		// ResolverWithPath on fields inside 1-level and 2-level inline headers must emit
+		// "header.<Name>", not "header.,inline.<field>".
+		errResp := api.Get("/req-nested", "X-Outer-Count: 6", "X-Deep-Count: 9")
+		assert.Equal(t, http.StatusUnprocessableEntity, errResp.Code, errResp.Body.String())
+		assert.Contains(t, errResp.Body.String(), `"location":"header.X-Outer-Count"`)
+		assert.Contains(t, errResp.Body.String(), `"location":"header.X-Deep-Count"`)
+		assert.NotContains(t, errResp.Body.String(), `,inline`)
+	})
+
+	t.Run("ResolverWithPath on inline header struct itself", func(t *testing.T) {
+		type reqBody struct {
+			Name string `json:"name"`
+		}
+
+		_, api := humatest.New(t)
+		huma.Post(api, "/req-struct-resolver", func(ctx context.Context, input *inlineHeaderReq[reqBody, inlineInputResolverHeaders]) (*struct{}, error) {
+			return nil, nil
+		})
+
+		errResp := api.Post("/req-struct-resolver", "X-Token: bad", map[string]any{"name": "ok"})
+		assert.Equal(t, http.StatusUnprocessableEntity, errResp.Code, errResp.Body.String())
+		assert.Contains(t, errResp.Body.String(), `"location":"header.X-Token"`)
+		assert.NotContains(t, errResp.Body.String(), `,inline`)
+	})
+
+	t.Run("invalid input inline header panics", func(t *testing.T) {
+		type myHeaders struct {
+			XCustom string `header:"X-Custom"`
+		}
+
+		t.Run("named inline", func(t *testing.T) {
+			type namedInline struct {
+				Header myHeaders `header:"X-Bad,inline"`
+			}
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "inline header field cannot have a header name", func() {
+				huma.Get(api, "/in-bad-named", func(ctx context.Context, input *namedInline) (*struct{}, error) {
+					return nil, nil
+				})
+			})
+		})
+
+		t.Run("pointer to struct", func(t *testing.T) {
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "pointers are not supported for form/header/path/query parameters", func() {
+				huma.Get(api, "/in-bad-ptr-struct", func(ctx context.Context, input *inlineHeaderReq[struct{}, *myHeaders]) (*struct{}, error) {
+					return nil, nil
+				})
+			})
+		})
+
+		t.Run("string", func(t *testing.T) {
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "inline header field must be a struct", func() {
+				huma.Get(api, "/in-bad-str", func(ctx context.Context, input *inlineHeaderReq[struct{}, string]) (*struct{}, error) {
+					return nil, nil
+				})
+			})
+		})
+
+		t.Run("pointer to string", func(t *testing.T) {
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "inline header field must be a struct", func() {
+				huma.Get(api, "/in-bad-ptr-str", func(ctx context.Context, input *inlineHeaderReq[struct{}, *string]) (*struct{}, error) {
+					return nil, nil
+				})
+			})
+		})
+
+		t.Run("time.Time", func(t *testing.T) {
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "inline header field must be a struct", func() {
+				huma.Get(api, "/in-bad-time", func(ctx context.Context, input *inlineHeaderReq[struct{}, time.Time]) (*struct{}, error) {
+					return nil, nil
+				})
+			})
+		})
+
+		t.Run("pointer to time.Time", func(t *testing.T) {
+			_, api := humatest.New(t)
+			assert.PanicsWithValue(t, "inline header field must be a struct", func() {
+				huma.Get(api, "/in-bad-ptr-time", func(ctx context.Context, input *inlineHeaderReq[struct{}, *time.Time]) (*struct{}, error) {
+					return nil, nil
+				})
+			})
+		})
+	})
+}

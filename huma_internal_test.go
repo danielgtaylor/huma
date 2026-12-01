@@ -148,3 +148,25 @@ func TestFindInTypeResolverThroughRecursiveSlice(t *testing.T) {
 	}
 	assert.Equal(t, [][]int{{0, collectionElem}, {0, collectionElem, 0, collectionElem}}, paths)
 }
+
+func TestParseHeaderTag(t *testing.T) {
+	tests := []struct {
+		tag    string
+		name   string
+		inline bool
+	}{
+		{tag: "", name: "", inline: false},
+		{tag: "X-Custom", name: "X-Custom", inline: false},
+		{tag: ",inline", name: "", inline: true},
+		{tag: ",other,inline", name: "", inline: true},
+		{tag: "X-Custom,inline", name: "X-Custom", inline: true},
+		{tag: "X-Custom,other", name: "X-Custom", inline: false},
+		{tag: ",other", name: "", inline: false},
+	}
+
+	for _, tc := range tests {
+		name, inline := parseHeaderTag(tc.tag)
+		assert.Equal(t, tc.name, name, tc.tag)
+		assert.Equal(t, tc.inline, inline, tc.tag)
+	}
+}
