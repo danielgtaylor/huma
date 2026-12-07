@@ -45,7 +45,7 @@ const (
 var ValidateStrictCasing = false
 
 var rxHostname = regexp.MustCompile(`^([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])(\.([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]{0,61}[a-zA-Z0-9]))*$`)
-var rxURITemplate = regexp.MustCompile("^([^{]*({[^}]*})?)*$")
+var rxURITemplate = regexp.MustCompile(`^(?:[^{}]|\{[^{}]+\})*$`)
 var rxJSONPointer = regexp.MustCompile("^(?:/(?:[^~/]|~0|~1)*)*$")
 var rxRelJSONPointer = regexp.MustCompile("^(?:0|[1-9][0-9]*)(?:#|(?:/(?:[^~/]|~0|~1)*)*)$")
 var rxBase64 = regexp.MustCompile(`^[a-zA-Z0-9+/_-]*=*$`)
@@ -307,12 +307,11 @@ func validateFormat(path *PathBuffer, str string, s *Schema, res *ValidateResult
 			res.Add(path, str, ErrorFormatter(validation.MsgExpectedRFC3986URI, err))
 		}
 	case "uri-template":
-		u, err := url.Parse(str)
-		if err != nil {
+		if _, err := url.Parse(str); err != nil {
 			res.Add(path, str, ErrorFormatter(validation.MsgExpectedRFC3986URI, err))
 			return
 		}
-		if !rxURITemplate.MatchString(u.Path) {
+		if !rxURITemplate.MatchString(str) {
 			res.Add(path, str, validation.MsgExpectedRFC6570URITemplate)
 		}
 	case "uuid":
