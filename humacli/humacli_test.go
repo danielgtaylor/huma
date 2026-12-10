@@ -3,8 +3,10 @@ package humacli_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/humacli"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func ExampleCLI() {
@@ -220,6 +223,64 @@ func TestCLIShutdown(t *testing.T) {
 	cli.Root().SetArgs([]string{})
 	cli.Run()
 	assert.True(t, <-started)
+}
+
+func captureSlog(t *testing.T) *bytes.Buffer {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
+func TestCLIShutdownLogsWithSlog(t *testing.T) {
+	type Options struct{}
+
+	buf := captureSlog(t)
+
+	started := make(chan bool, 1)
+	stopping := make(chan bool, 1)
+	cli := humacli.New(func(hooks humacli.Hooks, options *Options) {
+		hooks.OnStart(func() {
+			started <- true
+			<-stopping
+		})
+		hooks.OnStop(func() {
+			stopping <- true
+		})
+	})
+
+	p, err := os.FindProcess(os.Getpid())
+	require.NoError(t, err)
+
+	go func() {
+		<-started
+		p.Signal(os.Interrupt)
+	}()
+
+	cli.Root().SetArgs([]string{})
+	cli.Run()
+
+	var rec map[string]any
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &rec), "expected a single structured log record, got %q", buf.String())
+	assert.Equal(t, "INFO", rec["level"])
+	assert.Equal(t, "Gracefully shutting down the server...", rec["msg"])
+}
+
+func TestCLIUnexportedFieldWarnsWithSlog(t *testing.T) {
+	type Options struct {
+		Debug  bool
+		hidden string //nolint:unused
+	}
+
+	buf := captureSlog(t)
+
+	humacli.New(func(hooks humacli.Hooks, options *Options) {})
+
+	var rec map[string]any
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &rec), "expected a single structured log record, got %q", buf.String())
+	assert.Equal(t, "WARN", rec["level"])
+	assert.Equal(t, "hidden", rec["field"])
 }
 
 func TestCLIBadType(t *testing.T) {
