@@ -216,6 +216,21 @@ var validateTests = []struct {
 		input: map[string]any{"value": 0.36},
 	},
 	{
+		name: "multiple of negative float success",
+		typ: reflect.TypeFor[struct {
+			Value float64 "json:\"value\" multipleOf:\"0.1\""
+		}](),
+		input: map[string]any{"value": -0.3},
+	},
+	{
+		name: "multiple of negative float fail",
+		typ: reflect.TypeFor[struct {
+			Value float64 "json:\"value\" multipleOf:\"0.1\""
+		}](),
+		input: map[string]any{"value": -0.35},
+		errs:  []string{"expected number to be a multiple of 0.1"},
+	},
+	{
 		name:  "string success",
 		typ:   reflect.TypeFor[string](),
 		input: "",
