@@ -1036,6 +1036,10 @@ func handleMapAny(r Registry, s *Schema, path *PathBuffer, mode ValidateMode, m 
 			} else {
 				kStr = fmt.Sprint(k)
 			}
+			if _, ok := s.Properties[kStr]; ok {
+				continue
+			}
+
 			path.Push(kStr)
 			Validate(r, addl, path, mode, v, res)
 			path.Pop()
