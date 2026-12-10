@@ -3,8 +3,8 @@ package huma
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
-	"os"
 )
 
 // ErrorDetailer returns error details for responses & debugging. This enables
@@ -277,7 +277,7 @@ func WriteErr(api API, ctx Context, status int, msg string, errs ...error) error
 	writtenErr := writeResponse(api, ctx, status, "", err)
 	if writtenErr != nil {
 		// If we can't write the error, log it so we know what happened.
-		fmt.Fprintf(os.Stderr, "could not write error: %v\n", writtenErr)
+		slog.Error("could not write error", "error", writtenErr)
 	}
 
 	return writtenErr

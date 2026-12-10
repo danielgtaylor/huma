@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
-	"os"
 	"reflect"
 	"runtime/debug"
 	"slices"
@@ -247,7 +247,7 @@ func stream(reqCtx context.Context, w io.Writer, typeToEvent map[reflect.Type]st
 
 	flush := func() error {
 		if flusher == nil {
-			fmt.Fprintln(os.Stderr, "error: unable to flush")
+			slog.Error("unable to flush")
 			return fmt.Errorf("unable to flush: %w", http.ErrNotSupported)
 		}
 
@@ -259,10 +259,10 @@ func stream(reqCtx context.Context, w io.Writer, typeToEvent map[reflect.Type]st
 	send := func(msg Message) error {
 		if deadliner != nil {
 			if err := deadliner.SetWriteDeadline(time.Now().Add(WriteTimeout)); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: unable to set write deadline: %v\n", err)
+				slog.Warn("unable to set write deadline", "error", err)
 			}
 		} else {
-			fmt.Fprintln(os.Stderr, "write deadline not supported by underlying writer")
+			slog.Warn("write deadline not supported by underlying writer")
 		}
 
 		// Write optional fields.
@@ -298,7 +298,7 @@ func stream(reqCtx context.Context, w io.Writer, typeToEvent map[reflect.Type]st
 
 		event, ok := typeToEvent[deref(reflect.TypeOf(msg.Data))]
 		if !ok {
-			fmt.Fprintf(os.Stderr, "error: unknown event type %v\n", reflect.TypeOf(msg.Data))
+			slog.Error("unknown event type", "type", reflect.TypeOf(msg.Data))
 			debug.PrintStack()
 		}
 		if event != "" && event != "message" {
