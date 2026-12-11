@@ -1,0 +1,115 @@
+//go:build go1.27 && goexperiment.jsonv2
+
+package jsonv2
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/humatest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// legacyFormat is the encoding/json format. Package variables are set before
+// init runs, so this is the value from before the import replaced it.
+var legacyFormat = huma.DefaultJSONFormat
+
+type echoBody struct {
+	Name string         `json:"name" minLength:"2"`
+	Wait time.Duration  `json:"wait,omitempty"`
+	Tags []string       `json:"tags,omitempty"`
+	Meta map[string]int `json:"meta,omitempty"`
+}
+
+type echoIO struct {
+	Body echoBody
+}
+
+func TestImportEnablesV2(t *testing.T) {
+	assert.True(t, huma.ValidateStrictCasing)
+	for _, f := range []huma.Format{huma.DefaultJSONFormat, huma.DefaultFormats["application/json"], huma.DefaultFormats["json"]} {
+		var sb strings.Builder
+		require.NoError(t, f.Marshal(&sb, []string(nil)))
+		assert.Equal(t, "[]\n", sb.String()) // encoding/json writes "null\n"
+	}
+}
+
+func TestAPI(t *testing.T) {
+	for _, name := range []string{"DefaultConfig", "humatest default"} {
+		t.Run(name, func(t *testing.T) {
+			var api humatest.TestAPI
+			if name == "DefaultConfig" {
+				_, api = humatest.New(t, huma.DefaultConfig("Test", "1.0.0"))
+			} else {
+				_, api = humatest.New(t)
+			}
+			called := false
+			huma.Post(api, "/echo", func(ctx context.Context, in *echoIO) (*echoIO, error) {
+				called = true
+				return in, nil
+			})
+
+			for _, tc := range []struct {
+				name, body string
+				status     int
+				contains   string
+			}{
+				{"echo", `{"name":"ab","wait":1500000000,"meta":{"z":1,"a":2}}`, http.StatusOK, `"name":"ab","wait":1500000000,"meta":{"a":2,"z":1}}` + "\n"},
+				{"case variant", `{"NAME":"ab"}`, http.StatusUnprocessableEntity, "expected required property name to be present"},
+				{"duplicate name", `{"name":"ab","name":"x"}`, http.StatusBadRequest, "duplicate object member name"},
+				{"invalid UTF-8", "{\"name\":\"a\xffb\"}", http.StatusBadRequest, "invalid UTF-8"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					called = false
+					resp := api.Post("/echo", "Content-Type: application/json", strings.NewReader(tc.body))
+					assert.Equal(t, tc.status, resp.Code, resp.Body.String())
+					assert.Contains(t, resp.Body.String(), tc.contains)
+					assert.True(t, jsontext.Value(resp.Body.Bytes()).IsValid(), "response must be valid JSON")
+					assert.Equal(t, tc.status == http.StatusOK, called, "handler called")
+				})
+			}
+		})
+	}
+}
+
+func TestMarshal(t *testing.T) {
+	var sb strings.Builder
+	require.NoError(t, huma.DefaultJSONFormat.Marshal(&sb, "a\xffb"))
+	assert.Equal(t, "\"a�b\"\n", sb.String())
+
+	sb.Reset()
+	require.Error(t, huma.DefaultJSONFormat.Marshal(&sb, struct {
+		A string   `json:"a"`
+		B chan int `json:"b"`
+	}{A: "x"}))
+	assert.Empty(t, sb.String(), "a failed marshal must write nothing")
+
+	sb.Reset()
+	require.NoError(t, huma.DefaultJSONFormat.Marshal(&sb, &huma.ErrorModel{Title: "x"}))
+	assert.JSONEq(t, `{"title":"x"}`, sb.String())
+}
+
+// TestErrorParity makes sure that a validation error (422) has the same body
+// with and without the import.
+func TestErrorParity(t *testing.T) {
+	bodies := make([]string, 0, 2)
+	for _, f := range []huma.Format{legacyFormat, format} {
+		config := huma.DefaultConfig("Test", "1.0.0")
+		config.Formats = map[string]huma.Format{"application/json": f, "json": f}
+		_, api := humatest.New(t, config)
+		huma.Post(api, "/echo", func(ctx context.Context, in *echoIO) (*echoIO, error) {
+			return in, nil
+		})
+		resp := api.Post("/echo", map[string]any{"name": ""})
+		require.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
+		bodies = append(bodies, resp.Body.String())
+	}
+	assert.Contains(t, bodies[0], `"value":""`)
+	assert.Equal(t, bodies[0], bodies[1])
+}

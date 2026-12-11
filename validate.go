@@ -41,7 +41,8 @@ const (
 // during validation. It is disabled by default to match encoding/json, which
 // assigns `{"Foo": "bar"}` to a field named `foo`. Enable it only with a
 // decoder that matches names case-sensitively, or with closed schemas, so
-// that no key reaches a field without being validated against it.
+// that no key reaches a field without being validated against it. The
+// formats/jsonv2 package sets it to true.
 var ValidateStrictCasing = false
 
 var rxHostname = regexp.MustCompile(`^([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])(\.([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]{0,61}[a-zA-Z0-9]))*$`)

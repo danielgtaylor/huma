@@ -30,6 +30,32 @@ This adds the following content types:
 -   `application/cbor`
 -   Anything ending with `+cbor`
 
+### JSON with `encoding/json/v2`
+
+With Go 1.27 or later, Huma can use [`encoding/json/v2`](https://pkg.go.dev/encoding/json/v2) for JSON request and response bodies. This makes request body decoding and validation faster. To enable it, import the `jsonv2` package in your `main` package, and in the test packages that create APIs:
+
+```go title="main.go"
+import _ "github.com/danielgtaylor/huma/v2/formats/jsonv2"
+```
+
+The import also sets `huma.ValidateStrictCasing` to `true`, because the v2 decoder matches field names case-sensitively. Clients see these changes:
+
+-   Field names must match their case exactly. Invalid UTF-8 in a request body causes an error response. Duplicate names continue to cause an error, with a different message.
+-   `time.Time` values must be strict RFC 3339.
+-   Nil slices and maps encode as `[]` and `{}`, not `null`. A nil `[]byte` encodes as `""`. A `[N]byte` array encodes as a base64 string, as the schema shows.
+-   `omitempty` omits only values that encode as `null`, `""`, `{}` or `[]`. Use `omitzero` to omit `0` and `false`.
+-   Decoder error messages are different.
+
+!!! warning "Global settings"
+
+    The import changes settings for all APIs in the process. Create APIs after package initialization, for example in `main` or in a test function. Do not use a JSON format that matches names case-insensitively (for example one that uses `encoding/json`) together with this import. If you do, a request can skip validation.
+
+!!! warning "Struct types"
+
+    The v2 encoder returns an error for some struct types that `encoding/json` accepts. Examples are invalid `json` tags, unexported fields with a `json` tag, and two fields with the same JSON name. The error occurs for each request, not at startup. Test all operations after you add the import.
+
+With older Go versions, or with `GOEXPERIMENT=nojsonv2`, the import has no effect. The OpenAPI document and SSE events continue to use `encoding/json`.
+
 !!! info "Other Formats"
 
     You can easily add support for additional serialization formats, including binary formats like [Protobuf](https://protobuf.dev/) if desired.
