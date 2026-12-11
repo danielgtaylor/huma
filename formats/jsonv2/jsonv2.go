@@ -30,7 +30,9 @@ var format = huma.Format{
 	Marshal: func(w io.Writer, v any) error {
 		buf := buffers.Get().(*bytes.Buffer)
 		defer func() {
-			if buf.Cap() <= 64<<10 {
+			// Same limit as the request body pool in huma.go. A lower limit
+			// drops the buffer, and grows a new one, for each large response.
+			if buf.Cap() <= 1<<20 {
 				buf.Reset()
 				buffers.Put(buf)
 			}

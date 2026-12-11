@@ -46,13 +46,13 @@ The import also sets `huma.ValidateStrictCasing` to `true`, because the v2 decod
 -   `omitempty` omits only values that encode as `null`, `""`, `{}` or `[]`. Use `omitzero` to omit `0` and `false`.
 -   Decoder error messages are different.
 
-!!! warning "Global settings"
+!!! warning "Validation"
 
-    The import changes settings for all APIs in the process. Create APIs after package initialization, for example in `main` or in a test function. Do not use a JSON format that matches names case-insensitively (for example one that uses `encoding/json`) together with this import. If you do, a request can skip validation.
+    The import changes settings for all APIs in the process. Create APIs after package initialization, for example in `main` or in a test function. Do not use a JSON format that matches names case-insensitively (for example one that uses `encoding/json`) together with this import. Do not use the `case:ignore` option in the `json` tags of request bodies. If you do, a request can skip validation.
 
 !!! warning "Struct types"
 
-    The v2 encoder returns an error for some struct types that `encoding/json` accepts. Examples are invalid `json` tags, unexported fields with a `json` tag, and two fields with the same JSON name. The error occurs for each request, not at startup. Test all operations after you add the import.
+    The v2 encoder returns an error for some struct types that `encoding/json` accepts. Examples are invalid `json` tags (for example a space before an option, or the `string` option on a `bool` or `string` field), unexported fields with a `json` tag, embedded non-struct fields without a JSON name, and two fields with the same JSON name. The error occurs for each request, not at startup. Test all operations after you add the import.
 
 With older Go versions, or with `GOEXPERIMENT=nojsonv2`, the import has no effect. The OpenAPI document and SSE events continue to use `encoding/json`.
 

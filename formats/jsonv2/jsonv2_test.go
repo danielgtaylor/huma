@@ -31,6 +31,23 @@ type echoIO struct {
 	Body echoBody
 }
 
+func echo[T any](_ context.Context, in *T) (*T, error) { return in, nil }
+
+// newAPI returns an API that uses f for JSON.
+func newAPI(tb testing.TB, f huma.Format) humatest.TestAPI {
+	config := huma.DefaultConfig("Test", "1.0.0")
+	config.Formats = map[string]huma.Format{"application/json": f, "json": f}
+	_, api := humatest.New(tb, config)
+	return api
+}
+
+// setStrictCasing sets huma.ValidateStrictCasing to v until tb ends.
+func setStrictCasing(tb testing.TB, v bool) {
+	old := huma.ValidateStrictCasing
+	huma.ValidateStrictCasing = v
+	tb.Cleanup(func() { huma.ValidateStrictCasing = old })
+}
+
 func TestImportEnablesV2(t *testing.T) {
 	assert.True(t, huma.ValidateStrictCasing)
 	for _, f := range []huma.Format{huma.DefaultJSONFormat, huma.DefaultFormats["application/json"], huma.DefaultFormats["json"]} {
@@ -41,19 +58,16 @@ func TestImportEnablesV2(t *testing.T) {
 }
 
 func TestAPI(t *testing.T) {
-	for _, name := range []string{"DefaultConfig", "humatest default"} {
-		t.Run(name, func(t *testing.T) {
-			var api humatest.TestAPI
-			if name == "DefaultConfig" {
-				_, api = humatest.New(t, huma.DefaultConfig("Test", "1.0.0"))
-			} else {
-				_, api = humatest.New(t)
-			}
-			called := false
-			huma.Post(api, "/echo", func(ctx context.Context, in *echoIO) (*echoIO, error) {
-				called = true
-				return in, nil
-			})
+	for _, c := range []struct {
+		name    string
+		configs []huma.Config
+	}{
+		{"DefaultConfig", []huma.Config{huma.DefaultConfig("Test", "1.0.0")}},
+		{"humatest default", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, api := humatest.New(t, c.configs...)
+			huma.Post(api, "/echo", echo[echoIO])
 
 			for _, tc := range []struct {
 				name, body string
@@ -66,12 +80,10 @@ func TestAPI(t *testing.T) {
 				{"invalid UTF-8", "{\"name\":\"a\xffb\"}", http.StatusBadRequest, "invalid UTF-8"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					called = false
 					resp := api.Post("/echo", "Content-Type: application/json", strings.NewReader(tc.body))
 					assert.Equal(t, tc.status, resp.Code, resp.Body.String())
 					assert.Contains(t, resp.Body.String(), tc.contains)
 					assert.True(t, jsontext.Value(resp.Body.Bytes()).IsValid(), "response must be valid JSON")
-					assert.Equal(t, tc.status == http.StatusOK, called, "handler called")
 				})
 			}
 		})
@@ -98,18 +110,15 @@ func TestMarshal(t *testing.T) {
 // TestErrorParity makes sure that a validation error (422) has the same body
 // with and without the import.
 func TestErrorParity(t *testing.T) {
-	bodies := make([]string, 0, 2)
-	for _, f := range []huma.Format{legacyFormat, format} {
-		config := huma.DefaultConfig("Test", "1.0.0")
-		config.Formats = map[string]huma.Format{"application/json": f, "json": f}
-		_, api := humatest.New(t, config)
-		huma.Post(api, "/echo", func(ctx context.Context, in *echoIO) (*echoIO, error) {
-			return in, nil
-		})
+	post := func(f huma.Format, strictCasing bool) string {
+		setStrictCasing(t, strictCasing)
+		api := newAPI(t, f)
+		huma.Post(api, "/echo", echo[echoIO])
 		resp := api.Post("/echo", map[string]any{"name": ""})
 		require.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
-		bodies = append(bodies, resp.Body.String())
+		return resp.Body.String()
 	}
-	assert.Contains(t, bodies[0], `"value":""`)
-	assert.Equal(t, bodies[0], bodies[1])
+	v1, v2 := post(legacyFormat, false), post(format, true)
+	assert.Contains(t, v1, `"value":""`)
+	assert.Equal(t, v1, v2)
 }

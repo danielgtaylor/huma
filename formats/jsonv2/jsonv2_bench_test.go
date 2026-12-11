@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,30 +32,25 @@ type benchNested struct {
 	Labels  map[string]string `json:"labels"`
 }
 
-func benchAPI(b *testing.B, f huma.Format) humatest.TestAPI {
-	config := huma.DefaultConfig("Bench", "1.0.0")
-	config.Formats = map[string]huma.Format{"application/json": f, "json": f}
-	_, api := humatest.New(b, config)
+type (
+	itemIO   struct{ Body benchItem }
+	nestedIO struct{ Body benchNested }
+)
 
+func benchAPI(b *testing.B, f huma.Format) humatest.TestAPI {
+	api := newAPI(b, f)
 	item := benchItem{ID: "abc", Name: "Widget", Count: 42, Price: 9.99, Active: true}
-	list := make([]benchItem, 100)
-	for i := range list {
-		list[i] = item
-	}
-	huma.Get(api, "/items/{id}", func(ctx context.Context, in *struct {
+	list := slices.Repeat([]benchItem{item}, 100)
+	huma.Get(api, "/items/{id}", func(context.Context, *struct {
 		ID string `path:"id"`
-	}) (*struct{ Body benchItem }, error) {
-		return &struct{ Body benchItem }{item}, nil
+	}) (*itemIO, error) {
+		return &itemIO{item}, nil
 	})
-	huma.Get(api, "/items", func(ctx context.Context, in *struct{}) (*struct{ Body []benchItem }, error) {
+	huma.Get(api, "/items", func(context.Context, *struct{}) (*struct{ Body []benchItem }, error) {
 		return &struct{ Body []benchItem }{list}, nil
 	})
-	huma.Post(api, "/items", func(ctx context.Context, in *struct{ Body benchItem }) (*struct{ Body benchItem }, error) {
-		return &struct{ Body benchItem }{in.Body}, nil
-	})
-	huma.Post(api, "/nested", func(ctx context.Context, in *struct{ Body benchNested }) (*struct{ Body benchNested }, error) {
-		return &struct{ Body benchNested }{in.Body}, nil
-	})
+	huma.Post(api, "/items", echo[itemIO])
+	huma.Post(api, "/nested", echo[nestedIO])
 	return api
 }
 
@@ -88,8 +84,7 @@ func BenchmarkAPI(b *testing.B) {
 	for _, c := range cases {
 		for _, v := range variants {
 			b.Run(c.name+"/json="+v.name, func(b *testing.B) {
-				defer func(old bool) { huma.ValidateStrictCasing = old }(huma.ValidateStrictCasing)
-				huma.ValidateStrictCasing = v.strictCasing
+				setStrictCasing(b, v.strictCasing)
 				b.ReportAllocs()
 				for b.Loop() {
 					r := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
