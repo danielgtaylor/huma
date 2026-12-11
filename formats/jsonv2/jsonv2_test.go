@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/humatest"
+	"github.com/danielgtaylor/huma/v2/internal/jsonv2flag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -50,6 +51,7 @@ func setStrictCasing(tb testing.TB, v bool) {
 
 func TestImportEnablesV2(t *testing.T) {
 	assert.True(t, huma.ValidateStrictCasing)
+	assert.True(t, jsonv2flag.Imported)
 	for _, f := range []huma.Format{huma.DefaultJSONFormat, huma.DefaultFormats["application/json"], huma.DefaultFormats["json"]} {
 		var sb strings.Builder
 		require.NoError(t, f.Marshal(&sb, []string(nil)))
@@ -87,6 +89,26 @@ func TestAPI(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// TestCaseIgnore makes sure that a key that reaches a case:ignore field is
+// validated against it.
+func TestCaseIgnore(t *testing.T) {
+	type body struct {
+		_    struct{} `additionalProperties:"true"`
+		Name string   `json:"name,omitempty,case:ignore" maxLength:"3"`
+	}
+	_, api := humatest.New(t)
+	huma.Post(api, "/echo", echo[struct{ Body body }])
+
+	for in, want := range map[string]string{
+		`{"NAME":"abc"}`:    `"name":"abc"`,
+		`{"NAME":"abcd"}`:   "expected length <= 3",
+		`{"n_a-me":"abcd"}`: "expected length <= 3",
+	} {
+		resp := api.Post("/echo", "Content-Type: application/json", strings.NewReader(in))
+		assert.Contains(t, resp.Body.String(), want, in)
 	}
 }
 

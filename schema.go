@@ -159,6 +159,7 @@ type Schema struct {
 	patternRe     *regexp.Regexp  `yaml:"-"`
 	requiredMap   map[string]bool `yaml:"-"`
 	propertyNames []string        `yaml:"-"`
+	caseIgnore    map[string]bool `yaml:"-"` // properties with the case:ignore json tag option
 	hidden        bool            `yaml:"-"`
 
 	// Precomputed validation messages. These prevent allocations during
@@ -1071,6 +1072,7 @@ func schemaFromType(r Registry, t reflect.Type) *Schema {
 	case reflect.Struct:
 		var required []string
 		requiredMap := map[string]bool{}
+		var caseIgnore map[string]bool
 		var propNames []string
 		fieldSet := map[string]struct{}{}
 		props := map[string]*Schema{}
@@ -1093,10 +1095,13 @@ func schemaFromType(r Registry, t reflect.Type) *Schema {
 			fieldRequired := !getConfig[registryConfig](r).FieldsOptionalByDefault
 
 			name := f.Name
+			fieldCaseIgnore := false
 			if j := f.Tag.Get("json"); j != "" {
-				if n, _, _ := strings.Cut(j, ","); n != "" {
+				n, opts, _ := strings.Cut(j, ",")
+				if n != "" {
 					name = n
 				}
+				fieldCaseIgnore = slices.Contains(strings.Split(opts, ","), "case:ignore")
 				if strings.Contains(j, "omitempty") {
 					fieldRequired = false
 				}
@@ -1121,6 +1126,13 @@ func schemaFromType(r Registry, t reflect.Type) *Schema {
 			if fs != nil {
 				props[name] = fs
 				propNames = append(propNames, name)
+
+				if fieldCaseIgnore {
+					if caseIgnore == nil {
+						caseIgnore = map[string]bool{}
+					}
+					caseIgnore[name] = true
+				}
 
 				if fs.hidden {
 					// This field is deliberately ignored. It may still exist but won't
@@ -1180,6 +1192,7 @@ func schemaFromType(r Registry, t reflect.Type) *Schema {
 		s.Required = required
 		s.DependentRequired = dependentRequiredMap
 		s.requiredMap = requiredMap
+		s.caseIgnore = caseIgnore
 		s.PrecomputeMessages()
 	case reflect.Interface:
 		// Interfaces mean any object.

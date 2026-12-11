@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
+	"github.com/danielgtaylor/huma/v2/internal/jsonv2flag"
 	"github.com/danielgtaylor/huma/v2/validation"
 )
 
@@ -42,8 +43,31 @@ const (
 // assigns `{"Foo": "bar"}` to a field named `foo`. Enable it only with a
 // decoder that matches names case-sensitively, or with closed schemas, so
 // that no key reaches a field without being validated against it. The
-// formats/jsonv2 package sets it to true.
+// formats/jsonv2 package sets it to true. With that package, a field with
+// the `case:ignore` json tag option matches as in encoding/json/v2: case, `_`
+// and `-` are ignored.
 var ValidateStrictCasing = false
+
+// delimiterRemover removes the characters that encoding/json/v2 ignores when
+// it matches a `case:ignore` field.
+var delimiterRemover = strings.NewReplacer("_", "", "-", "")
+
+// caseVariant reports whether the decoder can assign key, which is not an
+// exact match, to the field of property k.
+func (s *Schema) caseVariant(key, k string) bool {
+	if !ValidateStrictCasing {
+		return strings.EqualFold(key, k)
+	}
+	if !jsonv2flag.Imported || !s.caseIgnore[k] {
+		// Without formats/jsonv2, keep the old strict behavior.
+		return false
+	}
+	if _, exact := s.Properties[key]; exact {
+		// encoding/json/v2 gives a key to the field with that exact name first.
+		return false
+	}
+	return strings.EqualFold(delimiterRemover.Replace(key), delimiterRemover.Replace(k))
+}
 
 var rxHostname = regexp.MustCompile(`^([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])(\.([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]{0,61}[a-zA-Z0-9]))*$`)
 var rxURITemplate = regexp.MustCompile("^([^{]*({[^}]*})?)*$")
@@ -813,9 +837,9 @@ func handleMapString(r Registry, s *Schema, path *PathBuffer, mode ValidateMode,
 
 		actualKey := k
 		_, ok := m[k]
-		if !ok && !ValidateStrictCasing {
+		if !ok && (!ValidateStrictCasing || s.caseIgnore[k]) {
 			for actual := range m {
-				if strings.EqualFold(actual, k) {
+				if s.caseVariant(actual, k) {
 					// Case-insensitive match found, so this is not an error.
 					actualKey = actual
 					ok = true
@@ -863,7 +887,7 @@ func handleMapString(r Registry, s *Schema, path *PathBuffer, mode ValidateMode,
 		path.Pop()
 	}
 
-	if !ValidateStrictCasing {
+	if !ValidateStrictCasing || len(s.caseIgnore) > 0 {
 		validateCaseVariants(r, s, path, mode, m, res)
 	}
 
@@ -872,9 +896,9 @@ func handleMapString(r Registry, s *Schema, path *PathBuffer, mode ValidateMode,
 		for k := range m {
 			// No additional properties allowed.
 			if _, ok := s.Properties[k]; !ok {
-				if !ValidateStrictCasing {
+				if !ValidateStrictCasing || len(s.caseIgnore) > 0 {
 					for propName := range s.Properties {
-						if strings.EqualFold(propName, k) {
+						if s.caseVariant(k, propName) {
 							// Case-insensitive match found, so this is not an error.
 							continue addlPropLoop
 						}
@@ -904,14 +928,14 @@ func handleMapString(r Registry, s *Schema, path *PathBuffer, mode ValidateMode,
 
 // validateCaseVariants validates keys that only case-insensitively match a
 // property. encoding/json assigns every such key to the field, last one
-// winning, so each must pass the property's schema too.
+// winning, so each must pass the property's schema too. See [Schema.caseVariant].
 func validateCaseVariants(r Registry, s *Schema, path *PathBuffer, mode ValidateMode, m map[string]any, res *ValidateResult) {
 	for actual, val := range m {
 		if _, ok := s.Properties[actual]; ok {
 			continue
 		}
 		for _, k := range s.propertyNames {
-			if !strings.EqualFold(actual, k) || (val == nil && (!s.requiredMap[k] || s.Nullable)) {
+			if !s.caseVariant(actual, k) || (val == nil && (!s.requiredMap[k] || s.Nullable)) {
 				continue
 			}
 

@@ -14,7 +14,8 @@
 //   - Do not use a JSON format that matches names case-insensitively (for
 //     example one that uses encoding/json) together with this import.
 //   - Do not set [huma.ValidateStrictCasing] back to false.
-//   - Do not use the case:ignore option in the json tags of request bodies.
+//   - Use the case:ignore json tag option only in request bodies whose schema
+//     Huma generates from the Go type, not in a custom schema.
 //
 // The package needs Go 1.27 or later, with the jsonv2 experiment, which is the
 // Go 1.27 default. With other toolchains, or with GOEXPERIMENT=nojsonv2, the

@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/internal/jsonv2flag"
 )
 
 var (
@@ -54,4 +55,5 @@ func init() {
 	huma.DefaultFormats["application/json"] = format
 	huma.DefaultFormats["json"] = format
 	huma.ValidateStrictCasing = true
+	jsonv2flag.Imported = true
 }
