@@ -159,7 +159,7 @@ type Schema struct {
 	patternRe     *regexp.Regexp  `yaml:"-"`
 	requiredMap   map[string]bool `yaml:"-"`
 	propertyNames []string        `yaml:"-"`
-	caseIgnore    map[string]bool `yaml:"-"` // properties with the case:ignore json tag option
+	caseIgnore    []string        `yaml:"-"` // properties with the case:ignore json tag option
 	hidden        bool            `yaml:"-"`
 
 	// Precomputed validation messages. These prevent allocations during
@@ -1072,7 +1072,7 @@ func schemaFromType(r Registry, t reflect.Type) *Schema {
 	case reflect.Struct:
 		var required []string
 		requiredMap := map[string]bool{}
-		var caseIgnore map[string]bool
+		var caseIgnore []string
 		var propNames []string
 		fieldSet := map[string]struct{}{}
 		props := map[string]*Schema{}
@@ -1095,13 +1095,10 @@ func schemaFromType(r Registry, t reflect.Type) *Schema {
 			fieldRequired := !getConfig[registryConfig](r).FieldsOptionalByDefault
 
 			name := f.Name
-			fieldCaseIgnore := false
 			if j := f.Tag.Get("json"); j != "" {
-				n, opts, _ := strings.Cut(j, ",")
-				if n != "" {
+				if n, _, _ := strings.Cut(j, ","); n != "" {
 					name = n
 				}
-				fieldCaseIgnore = slices.Contains(strings.Split(opts, ","), "case:ignore")
 				if strings.Contains(j, "omitempty") {
 					fieldRequired = false
 				}
@@ -1127,11 +1124,12 @@ func schemaFromType(r Registry, t reflect.Type) *Schema {
 				props[name] = fs
 				propNames = append(propNames, name)
 
-				if fieldCaseIgnore {
-					if caseIgnore == nil {
-						caseIgnore = map[string]bool{}
+				_, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+				for opt := range strings.SplitSeq(opts, ",") {
+					if opt == "case:ignore" {
+						caseIgnore = append(caseIgnore, name)
+						break
 					}
-					caseIgnore[name] = true
 				}
 
 				if fs.hidden {
