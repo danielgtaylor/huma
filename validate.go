@@ -335,20 +335,20 @@ func validateFormat(path *PathBuffer, str string, s *Schema, res *ValidateResult
 }
 
 func validateOneOf(r Registry, s *Schema, path *PathBuffer, mode ValidateMode, v any, res *ValidateResult) {
-	found := false
+	matches := 0
 	subRes := &ValidateResult{}
 	for _, sub := range s.OneOf {
 		Validate(r, sub, path, mode, v, subRes)
 		if len(subRes.Errors) == 0 {
-			if found {
-				res.Add(path, v, "expected value to match exactly one schema but matched multiple")
-			}
-			found = true
+			matches++
 		}
 		subRes.Reset()
 	}
-	if !found {
+	switch {
+	case matches == 0:
 		res.Add(path, v, validation.MsgExpectedMatchExactlyOneSchema)
+	case matches > 1:
+		res.Add(path, v, "expected value to match exactly one schema but matched multiple")
 	}
 }
 

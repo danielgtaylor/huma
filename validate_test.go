@@ -1561,6 +1561,18 @@ var validateTests = []struct {
 		errs:  []string{"expected value to match exactly one schema but matched multiple"},
 	},
 	{
+		name: "oneOf fail multi reports once",
+		s: &huma.Schema{
+			OneOf: []*huma.Schema{
+				{Type: huma.TypeNumber, Minimum: new(float64(5))},
+				{Type: huma.TypeNumber, Maximum: new(float64(10))},
+				{Type: huma.TypeNumber},
+			},
+		},
+		input: 8,
+		errs:  []string{"expected value to match exactly one schema but matched multiple"},
+	},
+	{
 		name: "anyOf success",
 		s: &huma.Schema{
 			AnyOf: []*huma.Schema{
@@ -2154,6 +2166,55 @@ func TestValidateDiscriminatorMissingPropertyLocation(t *testing.T) {
 	assert.Equal(t, "body[0].kind", res.Errors[0].(*huma.ErrorDetail).Location)
 	assert.Equal(t, "body[1].kind", res.Errors[1].(*huma.ErrorDetail).Location)
 	assert.Equal(t, "body", pb.String())
+}
+
+func TestValidateOneOfMatchCount(t *testing.T) {
+	registry := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)
+
+	// An input of n matches exactly the first n alternatives.
+	oneOf := &huma.Schema{
+		OneOf: []*huma.Schema{
+			{Type: huma.TypeNumber, Minimum: new(float64(1))},
+			{Type: huma.TypeNumber, Minimum: new(float64(2))},
+			{Type: huma.TypeNumber, Minimum: new(float64(3))},
+		},
+	}
+	oneOf.PrecomputeMessages()
+	object := &huma.Schema{
+		Type:       huma.TypeObject,
+		Properties: map[string]*huma.Schema{"value": oneOf},
+	}
+	object.PrecomputeMessages()
+
+	none := "expected value to match exactly one schema but matched none"
+	multiple := "expected value to match exactly one schema but matched multiple"
+
+	for _, c := range []struct {
+		name     string
+		s        *huma.Schema
+		wrap     func(any) any
+		location string
+	}{
+		{"top-level", oneOf, func(v any) any { return v }, "body"},
+		{"nested", object, func(v any) any { return map[string]any{"value": v} }, "body.value"},
+	} {
+		for matches, msg := range []string{none, "", multiple, multiple} {
+			t.Run(fmt.Sprintf("%s/%d matches", c.name, matches), func(t *testing.T) {
+				pb := huma.NewPathBuffer([]byte{}, 0)
+				pb.Push("body")
+				res := &huma.ValidateResult{}
+				huma.Validate(registry, c.s, pb, huma.ModeWriteToServer, c.wrap(matches), res)
+
+				if msg == "" {
+					assert.Empty(t, res.Errors)
+					return
+				}
+				require.Len(t, res.Errors, 1)
+				assert.Equal(t, msg, res.Errors[0].(*huma.ErrorDetail).Message)
+				assert.Equal(t, c.location, res.Errors[0].(*huma.ErrorDetail).Location)
+			})
+		}
+	}
 }
 
 func TestValidateMapKeyWithSeparatorsLocation(t *testing.T) {
