@@ -27,7 +27,7 @@ type ErrorDetail struct {
 	// to help with debugging. This can be useful for e.g. validating that
 	// the client didn't send extra whitespace or help when the client
 	// did not log an outgoing request.
-	Value any `json:"value,omitzero" doc:"The value at the given location"`
+	Value any `json:"value,omitempty" doc:"The value at the given location"`
 }
 
 // Error returns the error message / satisfies the `error` interface. If a

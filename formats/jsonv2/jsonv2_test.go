@@ -130,7 +130,8 @@ func TestMarshal(t *testing.T) {
 }
 
 // TestErrorParity makes sure that a validation error (422) has the same body
-// with and without the import.
+// with and without the import. The only difference is an empty value, which
+// omitempty omits with v2.
 func TestErrorParity(t *testing.T) {
 	post := func(f huma.Format, strictCasing bool) string {
 		setStrictCasing(t, strictCasing)
@@ -141,6 +142,6 @@ func TestErrorParity(t *testing.T) {
 		return resp.Body.String()
 	}
 	v1, v2 := post(legacyFormat, false), post(format, true)
-	assert.Contains(t, v1, `"value":""`)
-	assert.Equal(t, v1, v2)
+	assert.Contains(t, v1, `,"value":""`)
+	assert.Equal(t, strings.Replace(v1, `,"value":""`, "", 1), v2)
 }
