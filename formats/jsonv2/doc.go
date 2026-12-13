@@ -14,9 +14,10 @@
 //   - Do not use a JSON format that matches names case-insensitively (for
 //     example one that uses encoding/json) together with this import.
 //   - Do not set [huma.ValidateStrictCasing] back to false.
-//   - In a request body, do not use an UnmarshalJSON method that matches
-//     names case-insensitively (for example one that calls encoding/json),
-//     unless the schema of its type does not allow additional properties.
+//   - In a request body, an UnmarshalJSON method must match names as
+//     encoding/json/v2 does. A method that calls encoding/json is safe only
+//     if its type has no case:ignore fields and does not allow additional
+//     properties.
 //   - Use the case:ignore json tag option only in request bodies whose schema
 //     Huma generates from the Go type, not in a custom schema.
 //

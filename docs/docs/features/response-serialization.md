@@ -48,7 +48,7 @@ The import also sets `huma.ValidateStrictCasing` to `true`, because the v2 decod
 
 !!! warning "Global settings"
 
-    The import changes settings for all APIs in the process. Create APIs after package initialization, for example in `main` or in a test function. Do not use a JSON format that matches names case-insensitively (for example one that uses `encoding/json`) together with this import. Do not set `huma.ValidateStrictCasing` back to `false`. In a request body, do not use an `UnmarshalJSON` method that matches names case-insensitively (for example one that calls `encoding/json`), unless the schema of its type does not allow additional properties. Use the `case:ignore` option of `json` tags only in request bodies whose schema Huma generates from the Go type, not in a custom schema. If you do not obey these rules, a request can skip validation.
+    The import changes settings for all APIs in the process. Create APIs after package initialization, for example in `main` or in a test function. Do not use a JSON format that matches names case-insensitively (for example one that uses `encoding/json`) together with this import. Do not set `huma.ValidateStrictCasing` back to `false`. In a request body, an `UnmarshalJSON` method must match names as `encoding/json/v2` does. A method that calls `encoding/json` is safe only if its type has no `case:ignore` fields and does not allow additional properties. Use the `case:ignore` option of `json` tags only in request bodies whose schema Huma generates from the Go type, not in a custom schema. If you do not obey these rules, a request can skip validation.
 
 !!! warning "Struct types"
 
