@@ -76,6 +76,8 @@ func NewHumaAPI() huma.API {
 
 	// Register the handler after UseMiddleware() for the middleware to take effect
 	huma.Get(api, "/greeting/{name}", handler.GreetingGetHandler)
+
+	return api
 }
 ```
 
@@ -144,8 +146,10 @@ You can use the `huma.Context` interface along with [`huma.ReadCookie`](https://
 ```go
 func MyMiddleware(ctx huma.Context, next func(huma.Context)) {
 	// Read a cookie by name.
-	sessionCookie := huma.ReadCookie(ctx, "session")
-	fmt.Println(sessionCookie)
+	sessionCookie, err := huma.ReadCookie(ctx, "session")
+	if err == nil {
+		fmt.Println(sessionCookie)
+	}
 
 	// Read all the cookies from the request.
 	cookies := huma.ReadCookies(ctx)
@@ -186,7 +190,7 @@ func MyMiddleware(ctx huma.Context, next func(ctx huma.Context)) {
 
 	// Otherwise, just continue as normal.
 	next(ctx)
-})
+}
 ```
 
 !!! info "Error Details"

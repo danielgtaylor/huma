@@ -44,7 +44,7 @@ api := humachi.New(router, huma.DefaultConfig("My API", "1.0.0"))
 // ...
 
 // Start the server!
-http.ListenAndServe(":8888", r)
+http.ListenAndServe(":8888", router)
 ```
 
 For existing services using Chi v4, you can use `humachi.NewV4` instead.

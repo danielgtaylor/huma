@@ -28,7 +28,7 @@ huma.Register(api, huma.Operation{
 	Method:      http.MethodGet,
 	Path:        "/resource",
 	Summary:     "Get a resource",
-}, func(ctx context.Context, input struct {
+}, func(ctx context.Context, input *struct {
 	conditional.Params
 }) (*YourOutput, error) {
 	if input.HasConditionalParams() {
@@ -40,12 +40,13 @@ huma.Register(api, huma.Operation{
 		// codes are already set for you, but you can optionally provide a body.
 		// Returns an HTTP 304 not modified.
 		if err := input.PreconditionFailed(etag, modified); err != nil {
-			return err
+			return nil, err
 		}
 
 		// Otherwise do the normal request processing here...
 		// ...
 	}
+	return nil, nil
 })
 ```
 

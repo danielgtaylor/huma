@@ -36,6 +36,7 @@ huma.Register(api, huma.Operation{
 }, func(ctx context.Context, input *MyInput) (*YourOutput, error) {
 	fmt.Printf("Host: %s\n", input.Host)
 	fmt.Printf("Name: %s\n", input.Name)
+	return nil, nil
 })
 ```
 

@@ -44,7 +44,7 @@ This is just a convenience for the following equivalent code:
 
 ```go
 grp := huma.NewGroup(api)
-grp.UseModifier(huma.PrefixModifier("/prefix1", "/prefix2", "..."))
+grp.UseModifier(huma.PrefixModifier([]string{"/prefix1", "/prefix2", "..."}))
 ```
 
 The built-in [`huma.PrefixModifier`](https://pkg.go.dev/github.com/danielgtaylor/huma/v2#PrefixModifier) will adjust the operation's ID and tags when more than one prefix is used. If you wish to customize this behavior, you can write your own operation modifier.
@@ -83,12 +83,12 @@ grp.UseSimpleModifier(func(op *huma.Operation) {
 
 ## Response Transformers
 
-Response transformers are functions that run after each operation handler in the group. They can be used to modify the response before it is returned to the client. Response transformers are registered using the `UseResponseTransformer` method on a group.
+Response transformers are functions that run after each operation handler in the group. They can be used to modify the response before it is returned to the client. Response transformers are registered using the `UseTransformer` method on a group.
 
 ```go
 grp.UseTransformer(func(ctx huma.Context, status string, v any) (any, error) {
 	// Do something with the output
-	return output, nil
+	return v, nil
 })
 ```
 
@@ -97,7 +97,9 @@ grp.UseTransformer(func(ctx huma.Context, status string, v any) (any, error) {
 Groups implement [`huma.OperationDocumenter`](https://pkg.go.dev/github.com/danielgtaylor/huma/v2#OperationDocumenter) which bypasses the normal flow of documentation generation and instead calls a function. This allows you to customize the documentation for all operations in the group. You can override the `DocumentOperation` method to customize the documentation if needed:
 
 ```go
-type MyGroup huma.Group
+type MyGroup struct {
+	*huma.Group
+}
 
 func (g *MyGroup) DocumentOperation(op *huma.Operation) {
 	g.ModifyOperation(op, func(op *huma.Operation) {

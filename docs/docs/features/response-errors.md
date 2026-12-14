@@ -10,10 +10,10 @@ huma.Register(api, huma.Operation{
 		Method:      http.MethodGet,
 		Path:        "/things/{thing-id}",
 		Summary:     "Get a thing by ID",
-}, func(ctx context.Context, input ThingRequest) (*struct{}, error) {
+}, func(ctx context.Context, input *ThingRequest) (*struct{}, error) {
 		// Return a 404 Not Found error
 		return nil, huma.Error404NotFound("thing not found")
-}
+})
 ```
 
 The error functions are named like `Error{code}{name}` and accept a message and error details which can provide more information back to the user. For example, `huma.Error400BadRequest(msg string, errs ...error)`. Editors like VSCode should automatically show the available errors as you type:
