@@ -94,10 +94,11 @@ func (p *Params) PreconditionFailed(etag string, modified time.Time) huma.Status
 	}
 
 	// If-Match fails if none of the passed ETags matches the current resource.
+	// The `*` is a special case meaning to match any existing value.
 	if len(p.IfMatch) > 0 {
 		found := false
 		for _, match := range p.IfMatch {
-			if trimETag(match) == etag {
+			if trimmed := trimETag(match); trimmed == etag || (trimmed == "*" && etag != "") {
 				found = true
 				break
 			}
