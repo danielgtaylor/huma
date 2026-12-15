@@ -106,7 +106,7 @@ var commonSuffixes = map[string]bool{
 	// E.g. 100MB
 	"MB": true,
 	// E.g. 2500mbps
-	"MPBS": true,
+	"MBPS": true,
 	// E.g. 1080P
 	"P": true,
 	// E.g. 100TB
