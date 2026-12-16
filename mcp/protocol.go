@@ -137,7 +137,7 @@ type callToolParams struct {
 // text blocks only.
 type contentBlock struct {
 	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
+	Text string `json:"text"`
 }
 
 type callToolResult struct {
