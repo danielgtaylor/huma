@@ -900,13 +900,15 @@ func register(api API, op Operation, inputType, outputType reflect.Type, newInpu
 	}
 	outHeaders, outStatusIndex, outBodyIndex, outBodyFunc := processOutputType(outputType, &op, registry)
 
+	if _, ok := api.(*Group); !ok {
+		// Groups define errors after their modifiers run.
+		defineOperationErrors(&op, registry, len(inputParams.Paths) > 0 || hasInputBody)
+	}
+
 	if documenter, ok := api.(OperationDocumenter); ok {
-		// Group modifiers run inside the documenter chain; operation errors
-		// are defined by the innermost documenter right before the operation
-		// is added to the document, so codes added by modifiers are included.
+		// Enables customization of OpenAPI documentation behavior for operations.
 		documenter.DocumentOperation(&op)
 	} else if !op.Hidden {
-		defineOperationErrors(&op, registry)
 		oapi.AddOperation(&op)
 	}
 
@@ -1881,16 +1883,17 @@ func processOutputType(outputType reflect.Type, op *Operation, registry Registry
 	return outHeaders, outStatusIndex, outBodyIndex, outBodyFunc
 }
 
-// defineOperationErrors appends the standard 422 validation and 500 error
-// codes when the operation declares error responses, then defines the error
-// response schemas. It runs after operation modifiers so codes added by
-// modifiers are also documented.
-func defineOperationErrors(op *Operation, registry Registry) {
+// defineOperationErrors adds the standard 422 (when hasInput) and 500 codes to
+// an operation that declares errors, then defines its error responses. It can
+// run twice when a wrapper embeds a Group, so codes already present are skipped.
+func defineOperationErrors(op *Operation, registry Registry, hasInput bool) {
 	if len(op.Errors) > 0 {
-		if op.RequestBody != nil || len(op.Parameters) > 0 {
+		if hasInput && !slices.Contains(op.Errors, http.StatusUnprocessableEntity) {
 			op.Errors = append(op.Errors, http.StatusUnprocessableEntity)
 		}
-		op.Errors = append(op.Errors, http.StatusInternalServerError)
+		if !slices.Contains(op.Errors, http.StatusInternalServerError) {
+			op.Errors = append(op.Errors, http.StatusInternalServerError)
+		}
 	}
 	defineErrors(op, registry)
 }
