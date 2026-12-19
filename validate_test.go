@@ -15,6 +15,21 @@ import (
 	"github.com/danielgtaylor/huma/v2/validation"
 )
 
+// enumColor is a named string type whose schema lists its typed constants as
+// enum values, as in the SchemaTransformer example from issue #600.
+type enumColor string
+
+const (
+	enumColorRed  enumColor = "red"
+	enumColorBlue enumColor = "blue"
+)
+
+func (enumColor) TransformSchema(r huma.Registry, s *huma.Schema) *huma.Schema {
+	s.Enum = []any{enumColorRed, enumColorBlue}
+	s.PrecomputeMessages()
+	return s
+}
+
 func mapTo[A, B any](s []A, f func(A) B) []B {
 	r := make([]B, len(s))
 	for i, v := range s {
@@ -1310,6 +1325,31 @@ var validateTests = []struct {
 		s:     &huma.Schema{Type: huma.TypeNumber},
 		input: json.Number("not-a-number"),
 		errs:  []string{"expected number"},
+	},
+	{
+		// Regression for #600: enum values may be a named string type while
+		// the decoded value is a plain string; the two must compare equal.
+		name: "enum named string type success",
+		typ: reflect.TypeFor[struct {
+			Value enumColor "json:\"value\""
+		}](),
+		input: map[string]any{"value": "red"},
+	},
+	{
+		name: "enum named string type value not in enum",
+		typ: reflect.TypeFor[struct {
+			Value enumColor "json:\"value\""
+		}](),
+		input: map[string]any{"value": "green"},
+		errs:  []string{"expected value to be one of \"red, blue\""},
+	},
+	{
+		name: "enum string schema named string values",
+		s: &huma.Schema{
+			Type: huma.TypeString,
+			Enum: []any{enumColorRed, enumColorBlue},
+		},
+		input: "blue",
 	},
 	{
 		name: "expected enum",
