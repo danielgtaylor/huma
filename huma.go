@@ -1318,6 +1318,12 @@ func register(api API, op Operation, inputType, outputType reflect.Type, newInpu
 		})
 
 		if len(res.Errors) > 0 {
+			// The handler will not run, so it cannot close decoded form files.
+			if rbt == rbtMultipartDecoded {
+				if c, ok := v.FieldByIndex(rawBodyIndex).Addr().Interface().(interface{ closeFiles() }); ok {
+					c.closeFiles()
+				}
+			}
 			for _, v := range slices.Backward(res.Errors) {
 				// If there are errors, and they provide a status, then update the
 				// response status code to match. Otherwise, use the default status

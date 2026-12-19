@@ -25,6 +25,29 @@ func (m *MultipartFormFiles[T]) Data() *T {
 	return m.data
 }
 
+// closeFiles closes every file opened by Decode. It is used when the request
+// is rejected after decoding, because the handler never runs to close them.
+func (m *MultipartFormFiles[T]) closeFiles() {
+	if m.data == nil {
+		return
+	}
+	v := reflect.ValueOf(m.data).Elem()
+	for i := 0; i < v.NumField(); i++ {
+		switch f := v.Field(i).Interface().(type) {
+		case FormFile:
+			if f.File != nil {
+				f.Close()
+			}
+		case []FormFile:
+			for _, ff := range f {
+				if ff.File != nil {
+					ff.Close()
+				}
+			}
+		}
+	}
+}
+
 type MimeTypeValidator struct {
 	accept []string
 }
