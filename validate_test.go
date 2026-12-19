@@ -613,6 +613,53 @@ var validateTests = []struct {
 		errs:  []string{"expected string to be RFC 6570 uri-template"},
 	},
 	{
+		name: "uritemplate query and fragment expressions",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"uri-template\""
+		}](),
+		input: map[string]any{"value": "https://example.com/items/{id}?page={page}#{section}"},
+	},
+	{
+		name: "expected uritemplate unmatched closing brace",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"uri-template\""
+		}](),
+		input: map[string]any{"value": "/items/id}"},
+		errs:  []string{"expected string to be RFC 6570 uri-template"},
+	},
+	{
+		name: "expected uritemplate nested opening brace",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"uri-template\""
+		}](),
+		input: map[string]any{"value": "/items/{{id}}"},
+		errs:  []string{"expected string to be RFC 6570 uri-template"},
+	},
+	{
+		name: "expected uritemplate empty expression",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"uri-template\""
+		}](),
+		input: map[string]any{"value": "/items/{}"},
+		errs:  []string{"expected string to be RFC 6570 uri-template"},
+	},
+	{
+		name: "expected uritemplate unclosed brace in query",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"uri-template\""
+		}](),
+		input: map[string]any{"value": "/items?q={unclosed"},
+		errs:  []string{"expected string to be RFC 6570 uri-template"},
+	},
+	{
+		name: "expected uritemplate unmatched brace in fragment",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"uri-template\""
+		}](),
+		input: map[string]any{"value": "/items#sec}"},
+		errs:  []string{"expected string to be RFC 6570 uri-template"},
+	},
+	{
 		name: "jsonpointer success",
 		typ: reflect.TypeFor[struct {
 			Value string "json:\"value\" format:\"json-pointer\""
