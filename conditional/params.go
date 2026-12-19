@@ -34,7 +34,7 @@ func trimETag(value string) string {
 // should be updated or to prevent multiple writers from overwriting each
 // other's changes.
 type Params struct {
-	IfMatch           []string  `header:"If-Match" doc:"Succeeds if the server's resource matches one of the passed values."`
+	IfMatch           []string  `header:"If-Match" doc:"Succeeds if the server's resource matches one of the passed values. The special value * may be used to match any existing value."`
 	IfNoneMatch       []string  `header:"If-None-Match" doc:"Succeeds if the server's resource matches none of the passed values. On writes, the special value * may be used to match any existing value."`
 	IfModifiedSince   time.Time `header:"If-Modified-Since" doc:"Succeeds if the server's resource date is more recent than the passed date."`
 	IfUnmodifiedSince time.Time `header:"If-Unmodified-Since" doc:"Succeeds if the server's resource date is older or the same as the passed date."`

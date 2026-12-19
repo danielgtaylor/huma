@@ -211,6 +211,16 @@ func TestPatch(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, "test4.56[US123 EU456][a b c]", w.Result().Header.Get("ETag"))
 
+	// `If-Match: *` is replaced with the GET's ETag, which the PUT handler
+	// requires, so a write between the GET and PUT still fails.
+	w = api.Patch("/things/test",
+		"Content-Type: application/merge-patch+json",
+		"If-Match: *",
+		strings.NewReader(`{"price": 7.89}`),
+	)
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "test7.89[US123 EU456][a b c]", w.Result().Header.Get("ETag"))
+
 	// Shorthand Patch: bad input
 	w = api.Patch("/things/test",
 		"Content-Type: application/merge-patch+shorthand",
