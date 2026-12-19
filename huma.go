@@ -978,6 +978,7 @@ func register(api API, op Operation, inputType, outputType reflect.Type, newInpu
 	}
 	a.Handle(&op, api.Middlewares().Handler(op.Middlewares.Handler(func(ctx Context) {
 		input := newInput()
+		handlerCalled := false
 
 		// Get the validation dependencies from the shared pool.
 		deps := validatePool.Get().(*validateDeps)
@@ -1215,6 +1216,15 @@ func register(api API, op Operation, inputType, outputType reflect.Type, newInpu
 						writeErr(api, ctx, cErr, *res)
 						return
 					}
+
+					if rbt == rbtMultipartDecoded {
+						// If the handler never runs it cannot close the decoded files.
+						defer func() {
+							if !handlerCalled {
+								v.FieldByIndex(rawBodyIndex).Addr().Interface().(formFilesCloser).closeFiles()
+							}
+						}()
+					}
 				}
 			} else {
 				// Read body
@@ -1336,6 +1346,7 @@ func register(api API, op Operation, inputType, outputType reflect.Type, newInpu
 			return
 		}
 
+		handlerCalled = true
 		output, err := callHandler(ctx.Context(), input)
 		if err != nil {
 			appendErrorHeaders(ctx, err)
