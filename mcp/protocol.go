@@ -134,10 +134,10 @@ type callToolParams struct {
 }
 
 // contentBlock is a single piece of tool result content. This package emits
-// text blocks only.
+// text blocks only. Text is always sent: MCP requires it even when empty.
 type contentBlock struct {
 	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
+	Text string `json:"text"`
 }
 
 type callToolResult struct {

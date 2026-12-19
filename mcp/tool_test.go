@@ -692,3 +692,30 @@ func TestSchemaEdgeCases(t *testing.T) {
 		}
 	}
 }
+
+// MCP requires text on every text block; validating clients reject a 204
+// result without it.
+func TestToolsCallNoContent(t *testing.T) {
+	_, base := humatest.New(t)
+	api, _ := mcp.Attach(base, mcp.Options{Name: "test-mcp", Version: "0.1.0"})
+
+	huma.Delete(api, "/things/{id}", func(_ context.Context, _ *struct {
+		ID string `path:"id"`
+	}) (*struct{}, error) {
+		return nil, nil
+	}, mcp.Tool(mcp.WithName("delete_thing")))
+
+	out := rpc(t, base, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_thing","arguments":{"id":"thing-1"}}}`)
+
+	result := out["result"].(map[string]any)
+	if result["isError"] == true {
+		t.Fatalf("unexpected error result: %v", result)
+	}
+	block := result["content"].([]any)[0].(map[string]any)
+	if text, ok := block["text"]; !ok || text != "" {
+		t.Errorf("expected an empty text member, got %v", block)
+	}
+	if _, ok := result["structuredContent"]; ok {
+		t.Errorf("expected no structuredContent, got %v", result["structuredContent"])
+	}
+}
