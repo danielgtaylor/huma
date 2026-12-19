@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/internal/jsonv2flag"
 	"github.com/danielgtaylor/huma/v2/validation"
 )
 
@@ -21,6 +22,17 @@ func mapTo[A, B any](s []A, f func(A) B) []B {
 		r[i] = f(v)
 	}
 	return r
+}
+
+// setJSONv2Strict sets the globals as the formats/jsonv2 import does.
+func setJSONv2Strict() {
+	huma.ValidateStrictCasing = true
+	jsonv2flag.Imported = true
+}
+
+func resetJSONv2Strict() {
+	huma.ValidateStrictCasing = false
+	jsonv2flag.Imported = false
 }
 
 var validateTests = []struct {
@@ -1169,6 +1181,66 @@ var validateTests = []struct {
 			"expected required property value to be present",
 			"unexpected property",
 		},
+	},
+	{
+		name:    "case-sensitive case:ignore without formats/jsonv2",
+		before:  func() { huma.ValidateStrictCasing = true },
+		cleanup: func() { huma.ValidateStrictCasing = false },
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value,case:ignore\""
+		}](),
+		input: map[string]any{"VaLuE": "ok"},
+		errs:  []string{"expected required property value to be present", "unexpected property"},
+	},
+	{
+		name:    "case-sensitive case:ignore success",
+		before:  setJSONv2Strict,
+		cleanup: resetJSONv2Strict,
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value,case:ignore\" maxLength:\"3\""
+		}](),
+		input: map[string]any{"VaLuE": "ok"},
+	},
+	{
+		name:    "case-sensitive case:ignore fail",
+		before:  setJSONv2Strict,
+		cleanup: resetJSONv2Strict,
+		typ: reflect.TypeFor[struct {
+			_     struct{} "additionalProperties:\"true\""
+			Value string   "json:\"value,omitempty,case:ignore\" maxLength:\"3\""
+		}](),
+		input: map[string]any{"VaLuE": "too long", "va_l-ue": "too long"},
+		errs:  []string{"expected length <= 3", "expected length <= 3"},
+	},
+	{
+		name:    "case-sensitive case:ignore exact name of other field",
+		before:  setJSONv2Strict,
+		cleanup: resetJSONv2Strict,
+		typ: reflect.TypeFor[struct {
+			Lower string "json:\"name,case:ignore\""
+			Upper string "json:\"Name,omitempty\""
+		}](),
+		input: map[string]any{"Name": "ok"},
+		errs:  []string{"expected required property name to be present"},
+	},
+	{
+		name:    "case-sensitive case:ignore only on its field",
+		before:  setJSONv2Strict,
+		cleanup: resetJSONv2Strict,
+		typ: reflect.TypeFor[struct {
+			A string "json:\"a,omitempty,case:ignore\""
+			B string "json:\"bb\""
+		}](),
+		input: map[string]any{"A": "x", "BB": "y"},
+		errs:  []string{"expected required property bb to be present", "unexpected property"},
+	},
+	{
+		name: "case-insensitive delimiter variant fail",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\""
+		}](),
+		input: map[string]any{"va_lue": "x"},
+		errs:  []string{"expected required property value to be present", "unexpected property"},
 	},
 	{
 		name: "unexpected property",

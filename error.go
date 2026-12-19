@@ -78,7 +78,7 @@ type ErrorModel struct {
 	// Status provides the HTTP status code for client convenience. Huma will
 	// default this to the response status code if unset. This SHOULD match the
 	// response status code (though proxies may modify the actual status code).
-	Status int `json:"status,omitempty" example:"400" doc:"HTTP status code"`
+	Status int `json:"status,omitempty,omitzero" example:"400" doc:"HTTP status code"`
 
 	// Detail is an explanation specific to this error occurrence.
 	Detail string `json:"detail,omitempty" example:"Property foo is required but is missing." doc:"A human-readable explanation specific to this occurrence of the problem."`

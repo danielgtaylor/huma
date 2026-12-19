@@ -159,6 +159,7 @@ type Schema struct {
 	patternRe     *regexp.Regexp  `yaml:"-"`
 	requiredMap   map[string]bool `yaml:"-"`
 	propertyNames []string        `yaml:"-"`
+	caseIgnore    []string        `yaml:"-"` // properties with the case:ignore json tag option
 	hidden        bool            `yaml:"-"`
 
 	// Precomputed validation messages. These prevent allocations during
@@ -1071,6 +1072,7 @@ func schemaFromType(r Registry, t reflect.Type) *Schema {
 	case reflect.Struct:
 		var required []string
 		requiredMap := map[string]bool{}
+		var caseIgnore []string
 		var propNames []string
 		fieldSet := map[string]struct{}{}
 		props := map[string]*Schema{}
@@ -1121,6 +1123,14 @@ func schemaFromType(r Registry, t reflect.Type) *Schema {
 			if fs != nil {
 				props[name] = fs
 				propNames = append(propNames, name)
+
+				_, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+				for opt := range strings.SplitSeq(opts, ",") {
+					if opt == "case:ignore" {
+						caseIgnore = append(caseIgnore, name)
+						break
+					}
+				}
 
 				if fs.hidden {
 					// This field is deliberately ignored. It may still exist but won't
@@ -1180,6 +1190,7 @@ func schemaFromType(r Registry, t reflect.Type) *Schema {
 		s.Required = required
 		s.DependentRequired = dependentRequiredMap
 		s.requiredMap = requiredMap
+		s.caseIgnore = caseIgnore
 		s.PrecomputeMessages()
 	case reflect.Interface:
 		// Interfaces mean any object.
