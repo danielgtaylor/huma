@@ -130,7 +130,7 @@ huma.Register(api, huma.Operation{
 }) (*struct{}, error) {
 	fmt.Println("Got input:", input.RawBody)
 	return nil, nil
-}
+})
 ```
 
 This enables you to also do your own parsing of the input, if needed.
@@ -165,7 +165,7 @@ This will be useful for supporting file uploads. Moreover, Huma can process file
 
 ```go title="multipart_form_files.go"
 huma.Register(api, huma.Operation{
-	OperationID: "upload-and-decode-files"
+	OperationID: "upload-and-decode-files",
 	Method:      http.MethodPost,
 	Path:        "/upload",
 }, func(ctx context.Context, input *struct {
@@ -173,12 +173,12 @@ huma.Register(api, huma.Operation{
 		MyFile                    huma.FormFile   `form:"file" contentType:"text/plain" required:"true"`
 		SomeOtherFiles            []huma.FormFile `form:"other-files" contentType:"text/plain" required:"true"`
 		NoTagBindingFile          huma.FormFile   `contentType:"text/plain"`
-		MyGreeting                string          `form:"greeting", minLength:"6"`
+		MyGreeting                string          `form:"greeting" minLength:"6"`
 		SomeNumbers               []int           `form:"numbers"`
-		NonTaggedValuesAreIgnored string  // ignored
+		NonTaggedValuesAreIgnored string          // ignored
 		// Field content is unmarshalled and validated
-		MyStruct 				  SomeStruct      `form:"my_struct" contentType:"application/json"`
-		MyStructSlice 			  []SomeStruct    `form:"my_struct_slice" contentType:"application/json"`
+		MyStruct      SomeStruct   `form:"my_struct" contentType:"application/json"`
+		MyStructSlice []SomeStruct `form:"my_struct_slice" contentType:"application/json"`
 	}]
 }) (*struct{}, error) {
 	// The raw multipart.Form body is again available under input.RawBody.Form.
@@ -196,22 +196,28 @@ huma.Register(api, huma.Operation{
 	}
 
 	// Non-files without "form" tag are not available
-	if formData.NonTaggedValuesAreIgnored != nil {
+	if formData.NonTaggedValuesAreIgnored != "" {
 		panic("This should not happen")
 	}
 
 	// Process files here.
 	b, err := io.ReadAll(formData.MyFile)
+	if err != nil {
+		return nil, err
+	}
 	fmt.Println(string(b))
 
 	for _, f := range formData.SomeOtherFiles {
 		b, err := io.ReadAll(f)
+		if err != nil {
+			return nil, err
+		}
 		fmt.Println(string(b))
 	}
 
 	// Flag for checking optional file existence.
 	if formData.NoTagBindingFile.IsSet {
-		fmt.Println("The form contained a file entry with name 'NoTagBinding'!")
+		fmt.Println("The form contained a file entry with name 'NoTagBindingFile'!")
 	}
 	return nil, nil
 })
@@ -277,7 +283,7 @@ huma.Register(api, huma.Operation{
 }) (*struct{}, error) {
 	fmt.Printf("Auth: %s, Cursor: %s, Limit: %d\n", input.Authorization, input.Cursor, input.Limit)
 	return nil, nil
-}
+})
 ```
 
 ## Dive Deeper

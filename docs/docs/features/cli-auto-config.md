@@ -19,7 +19,7 @@ o.Extensions["x-cli-config"] = huma.AutoConfig{
 		"authorize_url": "https://example.tld/authorize",
 		"token_url": "https://example.tld/token",
 		"scopes": "read,write",
-	}
+	},
 }
 ```
 

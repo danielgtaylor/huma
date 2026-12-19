@@ -23,7 +23,7 @@ huma.Register(api, huma.Operation{
 	Path:         "/things",
 	Summary:      "Create a thing",
 	DefaultStatus: 201,
-}, func(ctx context.Context, input ThingRequest) (*struct{}, error) {
+}, func(ctx context.Context, input *ThingRequest) (*struct{}, error) {
 	// Do nothing...
 	return nil, nil
 })
@@ -106,7 +106,7 @@ huma.Register(api, huma.Operation{
 	Method:      http.MethodGet,
 	Path:        "/set-cookie",
 	Summary:     "Set a cookie",
-}, func(ctx context.Context, *struct{}) (*MyOutput, error) {
+}, func(ctx context.Context, input *struct{}) (*MyOutput, error) {
 	// Create a response and set the cookie
 	resp := &MyOutput{
 		SetCookie: http.Cookie{

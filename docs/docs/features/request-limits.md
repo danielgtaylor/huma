@@ -25,6 +25,7 @@ type MyInput struct {}
 
 func (m *MyInput) Resolve(ctx huma.Context) []error {
 	ctx.SetReadDeadline(time.Now().Add(5 * time.Second))
+	return nil
 }
 ```
 
@@ -53,10 +54,10 @@ huma.Register(api, huma.Operation{
 	Path:         "/things/{thing-id}",
 	Summary:      "Put a thing by ID",
 	MaxBodyBytes: 10 * 1024 * 1024, // 10 MiB
-}, func(ctx context.Context, input ThingRequest) (*struct{}, error) {
+}, func(ctx context.Context, input *ThingRequest) (*struct{}, error) {
 	// Do nothing...
 	return nil, nil
-}
+})
 ```
 
 Keep in mind that the body is read into memory before being passed to the handler function.
