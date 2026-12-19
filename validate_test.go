@@ -1561,6 +1561,18 @@ var validateTests = []struct {
 		errs:  []string{"expected value to match exactly one schema but matched multiple"},
 	},
 	{
+		name: "oneOf fail multi reports once",
+		s: &huma.Schema{
+			OneOf: []*huma.Schema{
+				{Type: huma.TypeNumber, Minimum: new(float64(5))},
+				{Type: huma.TypeNumber, Maximum: new(float64(10))},
+				{Type: huma.TypeNumber},
+			},
+		},
+		input: 8,
+		errs:  []string{"expected value to match exactly one schema but matched multiple"},
+	},
+	{
 		name: "anyOf success",
 		s: &huma.Schema{
 			AnyOf: []*huma.Schema{
