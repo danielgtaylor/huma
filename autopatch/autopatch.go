@@ -450,12 +450,13 @@ func PatchResource(api huma.API, path *huma.PathItem) {
 		putReq.Header.Set("Accept-Encoding", "")
 
 		h := putReq.Header
-		if h.Get("If-Match") == "" && h.Get("If-None-Match") == "" && h.Get("If-Unmodified-Since") == "" && h.Get("If-Modified-Since") == "" {
+		if (h.Get("If-Match") == "" || h.Get("If-Match") == "*") && h.Get("If-None-Match") == "" && h.Get("If-Unmodified-Since") == "" && h.Get("If-Modified-Since") == "" {
 			// No conditional headers have been set on the request. Can we set one?
 			// If we have an ETag or last modified time then we can set a corresponding
 			// conditional request header to prevent overwriting someone else's
 			// changes between when we did our GET and are doing our PUT.
 			// Distributed write failures will result in a 412 Precondition Failed.
+			// A bare `If-Match: *` is replaced too, as the GET proved the resource exists.
 			oh := origWriter.Header()
 			if etag := oh.Get("ETag"); etag != "" {
 				h.Set("If-Match", etag)

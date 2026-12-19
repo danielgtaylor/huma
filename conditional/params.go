@@ -34,7 +34,7 @@ func trimETag(value string) string {
 // should be updated or to prevent multiple writers from overwriting each
 // other's changes.
 type Params struct {
-	IfMatch           []string  `header:"If-Match" doc:"Succeeds if the server's resource matches one of the passed values."`
+	IfMatch           []string  `header:"If-Match" doc:"Succeeds if the server's resource matches one of the passed values. The special value * may be used to match any existing value."`
 	IfNoneMatch       []string  `header:"If-None-Match" doc:"Succeeds if the server's resource matches none of the passed values. On writes, the special value * may be used to match any existing value."`
 	IfModifiedSince   time.Time `header:"If-Modified-Since" doc:"Succeeds if the server's resource date is more recent than the passed date."`
 	IfUnmodifiedSince time.Time `header:"If-Unmodified-Since" doc:"Succeeds if the server's resource date is older or the same as the passed date."`
@@ -94,10 +94,11 @@ func (p *Params) PreconditionFailed(etag string, modified time.Time) huma.Status
 	}
 
 	// If-Match fails if none of the passed ETags matches the current resource.
+	// The `*` is a special case meaning to match any existing value.
 	if len(p.IfMatch) > 0 {
 		found := false
 		for _, match := range p.IfMatch {
-			if trimETag(match) == etag {
+			if trimmed := trimETag(match); trimmed == etag || (trimmed == "*" && etag != "") {
 				found = true
 				break
 			}

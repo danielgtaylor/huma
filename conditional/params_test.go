@@ -62,6 +62,14 @@ func TestIfMatch(t *testing.T) {
 	err = p.PreconditionFailed("bad", time.Time{})
 	require.Error(t, err)
 	assert.Equal(t, http.StatusPreconditionFailed, err.GetStatus())
+
+	// Write with special `*` syntax to match any existing resource.
+	p.IfMatch = []string{"*"}
+	require.NoError(t, p.PreconditionFailed("abc123", time.Time{}))
+
+	err = p.PreconditionFailed("", time.Time{})
+	require.Error(t, err)
+	assert.Equal(t, http.StatusPreconditionFailed, err.GetStatus())
 }
 
 func TestIfNoneMatch(t *testing.T) {
