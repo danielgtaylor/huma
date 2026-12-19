@@ -5497,3 +5497,85 @@ func TestMiddlewareDoesNotRunForUnmatchedRoute(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, res.Code)
 	assert.True(t, ran, "middleware should run for a matched route")
 }
+
+type errorsDocumenter struct{ huma.API }
+
+func (d errorsDocumenter) DocumentOperation(op *huma.Operation) {
+	if !op.Hidden {
+		d.OpenAPI().AddOperation(op)
+	}
+}
+
+func TestGroupModifierErrorsDocumented(t *testing.T) {
+	// Issue #878: error codes added by group modifiers are documented.
+	handler := func(ctx context.Context, input *struct {
+		ID string `path:"id"`
+	}) (*struct{}, error) {
+		return nil, nil
+	}
+	addError := func(code int) func(op *huma.Operation) {
+		return func(op *huma.Operation) { op.Errors = append(op.Errors, code) }
+	}
+
+	t.Run("modifier", func(t *testing.T) {
+		_, api := humatest.New(t)
+		group := huma.NewGroup(api, "/internal")
+		group.UseSimpleModifier(addError(http.StatusUnauthorized))
+		huma.Get(group, "/thing/{id}", handler)
+
+		responses := api.OpenAPI().Paths["/internal/thing/{id}"].Get.Responses
+		assert.Contains(t, responses, "401")
+		assert.Contains(t, responses, "422")
+		assert.Contains(t, responses, "500")
+	})
+
+	t.Run("per-prefix modifier", func(t *testing.T) {
+		_, api := humatest.New(t)
+		group := huma.NewGroup(api, "/admin", "/public")
+		group.UseSimpleModifier(func(op *huma.Operation) {
+			if strings.HasPrefix(op.Path, "/admin") {
+				op.Errors = append(op.Errors, http.StatusForbidden)
+			}
+		})
+		huma.Get(group, "/thing/{id}", handler)
+
+		assert.Contains(t, api.OpenAPI().Paths["/admin/thing/{id}"].Get.Responses, "403")
+		assert.NotContains(t, api.OpenAPI().Paths["/public/thing/{id}"].Get.Responses, "403")
+	})
+
+	t.Run("custom documenter", func(t *testing.T) {
+		_, api := humatest.New(t)
+		huma.Register(errorsDocumenter{api}, huma.Operation{
+			Method: http.MethodGet,
+			Path:   "/thing/{id}",
+			Errors: []int{http.StatusNotFound},
+		}, handler)
+
+		responses := api.OpenAPI().Paths["/thing/{id}"].Get.Responses
+		assert.Contains(t, responses, "404")
+		assert.Contains(t, responses, "422")
+		assert.Contains(t, responses, "500")
+	})
+
+	t.Run("group over custom documenter", func(t *testing.T) {
+		_, api := humatest.New(t)
+		group := huma.NewGroup(errorsDocumenter{api}, "/internal")
+		group.UseSimpleModifier(addError(http.StatusUnauthorized))
+		huma.Get(group, "/thing/{id}", handler)
+
+		responses := api.OpenAPI().Paths["/internal/thing/{id}"].Get.Responses
+		assert.Contains(t, responses, "401")
+		assert.Contains(t, responses, "422")
+		assert.Contains(t, responses, "500")
+	})
+
+	t.Run("manual document", func(t *testing.T) {
+		_, api := humatest.New(t)
+		assert.NotPanics(t, func() {
+			huma.NewGroup(api, "/internal").DocumentOperation(&huma.Operation{
+				Method: http.MethodGet,
+				Path:   "/manual",
+			})
+		})
+	})
+}

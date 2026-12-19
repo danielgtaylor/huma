@@ -900,13 +900,10 @@ func register(api API, op Operation, inputType, outputType reflect.Type, newInpu
 	}
 	outHeaders, outStatusIndex, outBodyIndex, outBodyFunc := processOutputType(outputType, &op, registry)
 
-	if len(op.Errors) > 0 {
-		if len(inputParams.Paths) > 0 || hasInputBody {
-			op.Errors = append(op.Errors, http.StatusUnprocessableEntity)
-		}
-		op.Errors = append(op.Errors, http.StatusInternalServerError)
+	if _, ok := api.(*Group); !ok {
+		// Groups define errors after their modifiers run.
+		defineOperationErrors(&op, registry, len(inputParams.Paths) > 0 || hasInputBody)
 	}
-	defineErrors(&op, registry)
 
 	if documenter, ok := api.(OperationDocumenter); ok {
 		// Enables customization of OpenAPI documentation behavior for operations.
@@ -1884,6 +1881,21 @@ func processOutputType(outputType reflect.Type, op *Operation, registry Registry
 		}
 	}
 	return outHeaders, outStatusIndex, outBodyIndex, outBodyFunc
+}
+
+// defineOperationErrors adds the standard 422 (when hasInput) and 500 codes to
+// an operation that declares errors, then defines its error responses. It can
+// run twice when a wrapper embeds a Group, so codes already present are skipped.
+func defineOperationErrors(op *Operation, registry Registry, hasInput bool) {
+	if len(op.Errors) > 0 {
+		if hasInput && !slices.Contains(op.Errors, http.StatusUnprocessableEntity) {
+			op.Errors = append(op.Errors, http.StatusUnprocessableEntity)
+		}
+		if !slices.Contains(op.Errors, http.StatusInternalServerError) {
+			op.Errors = append(op.Errors, http.StatusInternalServerError)
+		}
+	}
+	defineErrors(op, registry)
 }
 
 // defineErrors extracts possible error responses and defines them on the

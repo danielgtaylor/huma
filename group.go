@@ -101,6 +101,13 @@ func (g *Group) Config() Config {
 // OpenAPI document.
 func (g *Group) DocumentOperation(op *Operation) {
 	g.ModifyOperation(op, func(op *Operation) {
+		if _, nested := g.API.(*Group); !nested {
+			// The outermost group defines errors once every group modifier has run,
+			// so codes they add are documented. Prefix copies share Responses.
+			op.Responses = maps.Clone(op.Responses)
+			initResponses(op)
+			defineOperationErrors(op, g.OpenAPI().Components.Schemas, op.RequestBody != nil || len(op.Parameters) > 0)
+		}
 		if documenter, ok := g.API.(OperationDocumenter); ok {
 			documenter.DocumentOperation(op)
 		} else {
