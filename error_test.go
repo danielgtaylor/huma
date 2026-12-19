@@ -1,9 +1,12 @@
 package huma_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -111,6 +114,26 @@ func TestNegotiateError(t *testing.T) {
 	resp := httptest.NewRecorder()
 	ctx := humatest.NewContext(&huma.Operation{}, req, resp)
 	require.Error(t, huma.WriteErr(api, ctx, 400, "bad request"))
+}
+
+func TestWriteErrLogsUnwritableErrorWithSlog(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	_, api := humatest.New(t, huma.Config{OpenAPI: &huma.OpenAPI{Info: &huma.Info{Title: "Test API", Version: "1.0.0"}}})
+
+	req, _ := http.NewRequest("GET", "/", nil)
+	resp := httptest.NewRecorder()
+	ctx := humatest.NewContext(&huma.Operation{}, req, resp)
+	require.Error(t, huma.WriteErr(api, ctx, 400, "bad request"))
+
+	var rec map[string]any
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &rec), "expected a single structured log record, got %q", buf.String())
+	assert.Equal(t, "ERROR", rec["level"])
+	assert.Equal(t, "could not write error", rec["msg"])
+	assert.NotEmpty(t, rec["error"])
 }
 
 func TestTransformError(t *testing.T) {

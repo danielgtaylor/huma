@@ -2,8 +2,7 @@ package huma
 
 import (
 	"bytes"
-	"fmt"
-	"os"
+	"log/slog"
 	"path"
 	"reflect"
 	"strings"
@@ -136,7 +135,7 @@ func (t *SchemaLinkTransformer) OnAddOperation(oapi *OpenAPI, op *Operation) {
 						// Catch some scenarios that just aren't supported in Go at the
 						// moment. Logs an error so people know what's going on.
 						// https://github.com/danielgtaylor/huma/issues/371
-						fmt.Fprintln(os.Stderr, "Warning: unable to create schema link for type", typ, ":", r)
+						slog.Warn("unable to create schema link", "type", typ, "panic", r)
 					}
 				}()
 				newType := reflect.StructOf(fields)
