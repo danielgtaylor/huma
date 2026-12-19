@@ -61,6 +61,10 @@ func TestOpenAPIMarshal(t *testing.T) {
 								"test": "Test scope",
 							},
 						},
+						Implicit: &huma.OAuthFlow{
+							AuthorizationURL: "https://example.com/oauth2/authorize",
+							Scopes:           map[string]string{},
+						},
 					},
 				},
 			},
@@ -123,6 +127,9 @@ func TestOpenAPIMarshal(t *testing.T) {
           scopes:
             test: Test scope
           tokenUrl: https://example.com/oauth2/token
+        implicit:
+          authorizationUrl: https://example.com/oauth2/authorize
+          scopes: {}
       type: oauth2
 externalDocs:
   url: https://example.com
@@ -194,8 +201,8 @@ func TestDowngrade(t *testing.T) {
 										Properties: map[string]*huma.Schema{
 											"test": {
 												Type:             "integer",
-												ExclusiveMinimum: Ptr(0.0),
-												ExclusiveMaximum: Ptr(100.0),
+												ExclusiveMinimum: new(0.0),
+												ExclusiveMaximum: new(100.0),
 												Nullable:         true,
 												Examples:         []any{100},
 											},

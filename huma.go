@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -260,7 +261,7 @@ func documentParam(op *Operation, pl *paramLocation) {
 // Returns a findResult mapping each parameter field's index path to its
 // paramFieldInfo, which is used later during request parsing.
 func findParams(registry Registry, op *Operation, t reflect.Type) *findResult[*paramFieldInfo] {
-	return findInType(t, nil, func(f reflect.StructField, path []int) *paramFieldInfo {
+	return findInType(t, nil, func(f reflect.StructField) *paramFieldInfo {
 		if f.Anonymous {
 			return nil
 		}
@@ -272,6 +273,19 @@ func findParams(registry Registry, op *Operation, t reflect.Type) *findResult[*p
 
 		pfi := pl.pfi
 		pfi.Schema = SchemaFromField(registry, f, "")
+
+		if pfi.Default != "" && pfi.Schema != nil && pfi.Schema.Type == TypeArray {
+			// parseInto splits defaults on commas, so rebuild them from the parsed schema default.
+			d := reflect.ValueOf(pfi.Schema.Default)
+			parts := make([]string, d.Len())
+			for i := range parts {
+				b, _ := json.Marshal(d.Index(i).Interface())
+				if json.Unmarshal(b, &parts[i]) != nil {
+					parts[i] = string(b)
+				}
+			}
+			pfi.Default = strings.Join(parts, ",")
+		}
 
 		// While discouraged, make it possible to override `required` for non-path
 		// params via the struct tag. Path params are always required per the
@@ -312,7 +326,7 @@ func findParams(registry Registry, op *Operation, t reflect.Type) *findResult[*p
 // findResolvers searches a given type for resolvers matching a specified resolverType.
 // It returns a findResult indicating whether such resolvers were found.
 func findResolvers(resolverType, t reflect.Type) *findResult[bool] {
-	return findInType(t, func(t reflect.Type, path []int) bool {
+	return findInType(t, func(t reflect.Type) bool {
 		tp := reflect.PointerTo(t)
 		if tp.Implements(resolverType) || tp.Implements(resolverWithPathType) {
 			return true
@@ -324,7 +338,7 @@ func findResolvers(resolverType, t reflect.Type) *findResult[bool] {
 // findDefaults identifies struct fields with "default" tags and attempts to resolve
 // their values using the provided registry.
 func findDefaults(registry Registry, t reflect.Type) *findResult[any] {
-	return findInType(t, nil, func(sf reflect.StructField, i []int) any {
+	return findInType(t, nil, func(sf reflect.StructField) any {
 		if d := sf.Tag.Get("default"); d != "" {
 			if sf.Type.Kind() == reflect.Pointer && sf.Type.Elem().Kind() == reflect.Struct {
 				panic("pointers to structs cannot have default values")
@@ -347,7 +361,7 @@ type headerInfo struct {
 // defaulting to field names. Embedded fields or fields named "Status" and "Body" are
 // ignored.
 func findHeaders(t reflect.Type) *findResult[*headerInfo] {
-	return findInType(t, nil, func(sf reflect.StructField, i []int) *headerInfo {
+	return findInType(t, nil, func(sf reflect.StructField) *headerInfo {
 		// Ignore embedded fields.
 		if sf.Anonymous {
 			return nil
@@ -359,7 +373,7 @@ func findHeaders(t reflect.Type) *findResult[*headerInfo] {
 		}
 
 		timeFormat := ""
-		if sf.Type == timeType {
+		if baseType(sf.Type) == timeType {
 			timeFormat = http.TimeFormat
 			if f := sf.Tag.Get("timeFormat"); f != "" {
 				timeFormat = f
@@ -385,7 +399,7 @@ const collectionElem = -1
 
 // collectionPath returns the rest of the path after the step into a
 // collection's elements. Arriving at a collection without that step means the
-// path was recorded wrong, e.g. a new kind was added to `_findInType` without
+// path was recorded wrong, e.g. a new kind was added to `findInType` without
 // marking its elements.
 func collectionPath(path []int) []int {
 	if len(path) == 0 || path[0] != collectionElem {
@@ -545,70 +559,135 @@ func (r *findResult[T]) EveryPB(pb *PathBuffer, v reflect.Value, f func(reflect.
 	}
 }
 
-// findInType traverses a type and identifies elements based on specified callbacks
-// and optional recursion settings.
-func findInType[T comparable](t reflect.Type, onType func(reflect.Type, []int) T, onField func(reflect.StructField, []int) T, recurseFields bool, ignore ...string) *findResult[T] {
-	result := &findResult[T]{}
-	_findInType(t, []int{}, result, onType, onField, recurseFields, make(map[reflect.Type]struct{}), ignore...)
-	return result
+// findNode caches the callback results for one type, so each callback runs
+// once per type or field however many paths reach it.
+type findNode[T comparable] struct {
+	match  T
+	fields []findField[T]
+	elem   reflect.Type
+	// Set when a match is reachable, so the walk can skip everything else.
+	live bool
 }
 
-func _findInType[T comparable](t reflect.Type, path []int, result *findResult[T], onType func(reflect.Type, []int) T, onField func(reflect.StructField, []int) T, recurseFields bool, visited map[reflect.Type]struct{}, ignore ...string) {
-	t = deref(t)
-	zero := reflect.Zero(reflect.TypeFor[T]()).Interface()
+type findField[T comparable] struct {
+	index int
+	match T
+	typ   reflect.Type // Nil when the walk doesn't descend into the field.
+}
 
-	ignoreAnonymous := false
-	if onType != nil {
-		if v := onType(t, path); v != zero {
-			result.Paths = append(result.Paths, findResultPath[T]{path, v})
+// findInType returns the path to every match under t. Paths are only walked
+// through types that can reach a match, since a type reachable along many
+// paths would otherwise make this exponential. Matches reachable along many
+// paths still are, as each path is recorded.
+func findInType[T comparable](t reflect.Type, onType func(reflect.Type) T, onField func(reflect.StructField) T, recurseFields bool, ignore ...string) *findResult[T] {
+	var zero T
+	nodes := map[reflect.Type]*findNode[T]{}
 
-			// Found what we were looking for in the type, no need to go deeper.
-			// We do still want to potentially process each non-anonymous field,
-			// so only skip anonymous ones.
-			ignoreAnonymous = true
-		}
-	}
-
-	switch t.Kind() {
-	case reflect.Struct:
-		if _, ok := visited[t]; ok {
+	var build func(t reflect.Type)
+	build = func(t reflect.Type) {
+		if nodes[t] != nil {
 			return
 		}
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			if !f.IsExported() {
-				continue
-			}
-			if slices.Contains(ignore, f.Name) {
-				continue
-			}
-			if ignoreAnonymous && f.Anonymous {
-				continue
-			}
-			fi := append([]int{}, path...)
-			fi = append(fi, i)
-			if onField != nil {
-				if v := onField(f, fi); v != zero {
-					result.Paths = append(result.Paths, findResultPath[T]{fi, v})
+		n := &findNode[T]{}
+		nodes[t] = n
+
+		if onType != nil {
+			n.match = onType(t)
+		}
+		n.live = n.match != zero
+
+		switch t.Kind() {
+		case reflect.Struct:
+			n.fields = make([]findField[T], 0, t.NumField())
+			for i := range t.NumField() {
+				sf := t.Field(i)
+				// A type that matched itself still has its named fields checked,
+				// but not its embedded ones.
+				if !sf.IsExported() || slices.Contains(ignore, sf.Name) || (sf.Anonymous && n.match != zero) {
+					continue
 				}
+				f := findField[T]{index: i}
+				if onField != nil {
+					f.match = onField(sf)
+					n.live = n.live || f.match != zero
+				}
+				// Always descend into embedded structs and fields which are not
+				// structs; named struct fields only with `recurseFields`.
+				if sf.Anonymous || recurseFields || baseType(sf.Type).Kind() != reflect.Struct {
+					f.typ = deref(sf.Type)
+					build(f.typ)
+				}
+				n.fields = append(n.fields, f)
 			}
-			if f.Anonymous || recurseFields || baseType(f.Type).Kind() != reflect.Struct {
-				// Always process embedded structs and named fields which are not
-				// structs. If `recurseFields` is true, then we also process named
-				// struct fields recursively.
-				visited[t] = struct{}{}
-				_findInType[T](f.Type, fi, result, onType, onField, recurseFields, visited, ignore...)
-				delete(visited, t)
+		case reflect.Slice, reflect.Array, reflect.Map:
+			n.elem = deref(t.Elem())
+			build(n.elem)
+		}
+	}
+	t = deref(t)
+	build(t)
+
+	// Spread liveness to every type that can reach a match. Each pass covers at
+	// least one more level, so this is O(types * depth), which avoids tracking
+	// parent edges and is cheap for real type graphs.
+	for changed := true; changed; {
+		changed = false
+		for _, n := range nodes {
+			if n.live {
+				continue
+			}
+			n.live = n.elem != nil && nodes[n.elem].live
+			for _, f := range n.fields {
+				n.live = n.live || (f.typ != nil && nodes[f.typ].live)
+			}
+			changed = changed || n.live
+		}
+	}
+
+	result := &findResult[T]{}
+	if !nodes[t].live {
+		return result
+	}
+	onPath := map[reflect.Type]struct{}{}
+	var walk func(t reflect.Type, path []int)
+	walk = func(t reflect.Type, path []int) {
+		n := nodes[t]
+		if !n.live {
+			return
+		}
+		if n.match != zero {
+			result.Paths = append(result.Paths, findResultPath[T]{path, n.match})
+		}
+		if n.elem != nil {
+			// Record that the match is inside the collection rather than on the
+			// collection's own type, so the walkers know to descend into elements.
+			// Both can match, e.g. `type Items []Item` where each has a resolver,
+			// in which case two paths are recorded and both run.
+			walk(n.elem, append(append([]int{}, path...), collectionElem))
+			return
+		}
+
+		// Only structs stop a cycle, so in `Item{Children []Item}` the struct is
+		// reached (and its own match recorded) once more before stopping.
+		if _, ok := onPath[t]; ok {
+			return
+		}
+		onPath[t] = struct{}{}
+		defer delete(onPath, t)
+
+		for _, f := range n.fields {
+			fi := append(append([]int{}, path...), f.index)
+			if f.match != zero {
+				result.Paths = append(result.Paths, findResultPath[T]{fi, f.match})
+			}
+			if f.typ != nil {
+				walk(f.typ, fi)
 			}
 		}
-	case reflect.Slice, reflect.Array, reflect.Map:
-		// Record that the match is inside the collection rather than on the
-		// collection's own type, so the walkers know to descend into elements.
-		// Both can match, e.g. `type Items []Item` where each has a resolver, in
-		// which case two paths are recorded and both run.
-		elem := append(append([]int{}, path...), collectionElem)
-		_findInType[T](t.Elem(), elem, result, onType, onField, recurseFields, visited, ignore...)
 	}
+	walk(t, []int{})
+
+	return result
 }
 
 func getHint(parent reflect.Type, name string, other string) string {
@@ -626,7 +705,7 @@ type validateDeps struct {
 var validatePool = sync.Pool{
 	New: func() any {
 		return &validateDeps{
-			pb:  &PathBuffer{buf: make([]byte, 0, 128)},
+			pb:  &PathBuffer{buf: make([]byte, 0, 128), offs: make([]int, 0, 16)},
 			res: &ValidateResult{},
 		}
 	},
@@ -739,7 +818,12 @@ func writeHeader(write func(string, string), info *headerInfo, f reflect.Value) 
 		write(info.Name, strconv.FormatBool(f.Bool()))
 	default:
 		if f.Type() == timeType && !f.Interface().(time.Time).IsZero() {
-			write(info.Name, f.Interface().(time.Time).Format(info.TimeFormat))
+			t := f.Interface().(time.Time)
+			if info.TimeFormat == http.TimeFormat {
+				// The format hard-codes GMT, so the time must be in UTC.
+				t = t.UTC()
+			}
+			write(info.Name, t.Format(info.TimeFormat))
 			return
 		}
 
@@ -777,6 +861,22 @@ func writeHeader(write func(string, string), info *headerInfo, f reflect.Value) 
 //		return resp, nil
 //	})
 func Register[I, O any](api API, op Operation, handler func(context.Context, *I) (*O, error)) {
+	// Keep this wrapper minimal: Go compiles a separate copy of the body for
+	// each type pair, so all reflection-based work lives in register.
+	register(api, op, reflect.TypeFor[I](), reflect.TypeFor[O](),
+		func() any { return new(I) },
+		func(ctx context.Context, input any) (any, error) {
+			output, err := handler(ctx, input.(*I))
+			if output == nil {
+				// A nil *O in an interface is not nil, which would bypass
+				// register's "no output" path.
+				return nil, err
+			}
+			return output, err
+		})
+}
+
+func register(api API, op Operation, inputType, outputType reflect.Type, newInput func() any, callHandler func(context.Context, any) (any, error)) {
 	oapi := api.OpenAPI()
 	registry := oapi.Components.Schemas
 
@@ -790,13 +890,11 @@ func Register[I, O any](api API, op Operation, handler func(context.Context, *I)
 	}
 	initResponses(&op)
 
-	inputType := reflect.TypeFor[I]()
 	if inputType.Kind() != reflect.Struct {
 		panic("input must be a struct")
 	}
 	inputParams, inputBodyIndex, hasInputBody, rawBodyIndex, rbt, rawBodyDataT, inSchema := processInputType(inputType, &op, registry)
 
-	outputType := reflect.TypeFor[O]()
 	if outputType.Kind() != reflect.Struct {
 		panic("output must be a struct")
 	}
@@ -874,7 +972,7 @@ func Register[I, O any](api API, op Operation, handler func(context.Context, *I)
 		}
 	}
 	a.Handle(&op, api.Middlewares().Handler(op.Middlewares.Handler(func(ctx Context) {
-		var input I
+		input := newInput()
 
 		// Get the validation dependencies from the shared pool.
 		deps := validatePool.Get().(*validateDeps)
@@ -895,7 +993,7 @@ func Register[I, O any](api API, op Operation, handler func(context.Context, *I)
 
 		var cookies map[string]*http.Cookie
 
-		v := reflect.ValueOf(&input).Elem()
+		v := reflect.ValueOf(input).Elem()
 
 		// Reject unknown query parameters if config is set.
 		cfg := getConfig[Config](api)
@@ -1015,7 +1113,11 @@ func Register[I, O any](api API, op Operation, handler func(context.Context, *I)
 
 			if rbt.isMultipart() {
 				// Read form
-				form, err := readForm(ctx)
+				form, cErr, err := readForm(ctx)
+				if cErr != nil {
+					writeErr(api, ctx, cErr, *res)
+					return
+				}
 				jsonUnmarshaler := func(data []byte, v any) error { return api.Unmarshal("application/json", data, v) }
 
 				if err != nil {
@@ -1046,12 +1148,20 @@ func Register[I, O any](api API, op Operation, handler func(context.Context, *I)
 								pb.Push(p.Name)
 
 								value, ok := form.Value[p.Name]
+								preSplit := value
+								jf := jsonFormFields[p]
 								if !ok || (len(value) > 0 && value[0] == "") {
 									_, isFile := form.File[p.Name]
 									if !op.SkipValidateParams && p.Required && !isFile {
 										res.Add(pb, "", "required "+p.Loc+" parameter is missing")
+										return
 									}
-									return
+									// #1125 stores array defaults comma-joined, which isn't valid JSON.
+									if p.Default == "" || isFile || jf != nil {
+										return
+									}
+									// Like other params, a slice default is split on commas.
+									value, preSplit = []string{p.Default}, nil
 								}
 
 								// Validation should fail if multiple values are
@@ -1062,7 +1172,7 @@ func Register[I, O any](api API, op Operation, handler func(context.Context, *I)
 								}
 
 								// JSON fields
-								if jf := jsonFormFields[p]; jf != nil {
+								if jf != nil {
 									errorsBeforeValidation := len(res.Errors)
 
 									var parsed any
@@ -1084,7 +1194,7 @@ func Register[I, O any](api API, op Operation, handler func(context.Context, *I)
 								}
 
 								// Regular fields
-								pv, err := parseInto(ctx, f, value[0], value, *p)
+								pv, err := parseInto(ctx, f, value[0], preSplit, *p)
 								if err != nil {
 									res.Add(pb, value, err.Error())
 								}
@@ -1203,12 +1313,11 @@ func Register[I, O any](api API, op Operation, handler func(context.Context, *I)
 		})
 
 		if len(res.Errors) > 0 {
-			for i := len(res.Errors) - 1; i >= 0; i-- {
+			for _, v := range slices.Backward(res.Errors) {
 				// If there are errors, and they provide a status, then update the
 				// response status code to match. Otherwise, use the default status
 				// code is used. Since these run in order, the last error code wins.
-				var s StatusError
-				if errors.As(res.Errors[i], &s) {
+				if s, ok := errors.AsType[StatusError](v); ok {
 					errStatus = s.GetStatus()
 					break
 				}
@@ -1222,7 +1331,7 @@ func Register[I, O any](api API, op Operation, handler func(context.Context, *I)
 			return
 		}
 
-		output, err := handler(ctx.Context(), &input)
+		output, err := callHandler(ctx.Context(), input)
 		if err != nil {
 			appendErrorHeaders(ctx, err)
 
@@ -1372,19 +1481,19 @@ func setFieldValue(f reflect.Value, value string) error {
 	case reflect.Interface:
 		f.Set(reflect.ValueOf(value))
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		v, err := strconv.ParseInt(value, 10, 64)
+		v, err := strconv.ParseInt(value, 10, f.Type().Bits())
 		if err != nil {
 			return errors.New("invalid integer")
 		}
 		f.SetInt(v)
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		v, err := strconv.ParseUint(value, 10, 64)
+		v, err := strconv.ParseUint(value, 10, f.Type().Bits())
 		if err != nil {
 			return errors.New("invalid integer")
 		}
 		f.SetUint(v)
 	case reflect.Float32, reflect.Float64:
-		v, err := strconv.ParseFloat(value, 64)
+		v, err := strconv.ParseFloat(value, f.Type().Bits())
 		if err != nil {
 			return errors.New("invalid float")
 		}
@@ -1451,8 +1560,6 @@ func processInputType(inputType reflect.Type, op *Operation, registry Registry) 
 		inputBodyIndex = f.Index
 		initRequestBody(op)
 		setRequestBodyFromBody(op, registry, f, inputType)
-		ensureBodyReadTimeout(op)
-		ensureMaxBodyBytes(op)
 	}
 
 	var rawBodyDataT reflect.Type
@@ -1462,7 +1569,7 @@ func processInputType(inputType reflect.Type, op *Operation, registry Registry) 
 	if f, ok := inputType.FieldByName("RawBody"); ok {
 		rawBodyIndex = f.Index
 		initRequestBody(op, setRequestBodyRequired)
-		rbt = setRequestBodyFromRawBody(op, registry, f)
+		rbt = setRequestBodyFromRawBody(op, registry, f, hasInputBody)
 
 		if rbt == rbtMultipartDecoded {
 			dataField, ok := f.Type.FieldByName("data")
@@ -1471,6 +1578,13 @@ func processInputType(inputType reflect.Type, op *Operation, registry Registry) 
 			}
 			rawBodyDataT = dataField.Type.Elem()
 		}
+	}
+
+	// Multipart is exempt so existing large or slow uploads keep working; set
+	// limits explicitly.
+	if hasInputBody || (len(rawBodyIndex) > 0 && !rbt.isMultipart()) {
+		ensureBodyReadTimeout(op)
+		ensureMaxBodyBytes(op)
 	}
 
 	if op.RequestBody != nil {
@@ -1539,6 +1653,16 @@ func setRequestBodyFromBody(op *Operation, registry Registry, fBody reflect.Stru
 		}
 		s := SchemaFromField(registry, fBody, hint)
 		op.RequestBody.Content[contentType].Schema = s
+		setExampleFromRef(op.RequestBody.Content[contentType], s)
+	}
+}
+
+// setExampleFromRef copies the Body field's `example` tag onto the media type,
+// as many tools ignore examples beside a `$ref`. A `$ref` wrapper's examples
+// can only come from that tag.
+func setExampleFromRef(mt *MediaType, s *Schema) {
+	if s != nil && s.Ref != "" && len(s.Examples) > 0 && mt.Example == nil && len(mt.Examples) == 0 {
+		mt.Example = s.Examples[0]
 	}
 }
 
@@ -1555,7 +1679,7 @@ func (r rawBodyType) isMultipart() bool {
 }
 
 // setRequestBodyFromRawBody configures op.RequestBody from the RawBody field.
-func setRequestBodyFromRawBody(op *Operation, r Registry, fRawBody reflect.StructField) rawBodyType {
+func setRequestBodyFromRawBody(op *Operation, r Registry, fRawBody reflect.StructField, hasBody bool) rawBodyType {
 	rbt := rbtOther
 	contentType := "application/octet-stream"
 	if fRawBody.Type.String() == "multipart.Form" {
@@ -1571,6 +1695,10 @@ func setRequestBodyFromRawBody(op *Operation, r Registry, fRawBody reflect.Struc
 	}
 
 	if contentType != "multipart/form-data" {
+		// RawBody next to Body is just Body's bytes, which Body already documents.
+		if hasBody && fRawBody.Tag.Get("contentType") == "" {
+			return rbt
+		}
 		op.RequestBody.Content[contentType] = &MediaType{
 			Schema: &Schema{
 				Type:   "string",
@@ -1690,6 +1818,7 @@ func processOutputType(outputType reflect.Type, op *Operation, registry Registry
 			}
 			if op.Responses[statusStr].Content[contentType] != nil && op.Responses[statusStr].Content[contentType].Schema == nil {
 				op.Responses[statusStr].Content[contentType].Schema = outSchema
+				setExampleFromRef(op.Responses[statusStr].Content[contentType], outSchema)
 			}
 		}
 	}
@@ -1833,7 +1962,7 @@ func parseInto(ctx Context, f reflect.Value, value string, preSplit []string, p 
 		f.SetString(value)
 		return value, nil
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		v, err := strconv.ParseInt(value, 10, 64)
+		v, err := strconv.ParseInt(value, 10, p.Type.Bits())
 		if err != nil {
 			return nil, errors.New("invalid integer")
 		}
@@ -1842,7 +1971,7 @@ func parseInto(ctx Context, f reflect.Value, value string, preSplit []string, p 
 
 		return v, nil
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		v, err := strconv.ParseUint(value, 10, 64)
+		v, err := strconv.ParseUint(value, 10, p.Type.Bits())
 		if err != nil {
 			return nil, errors.New("invalid integer")
 		}
@@ -1851,7 +1980,7 @@ func parseInto(ctx Context, f reflect.Value, value string, preSplit []string, p 
 
 		return v, nil
 	case reflect.Float32, reflect.Float64:
-		v, err := strconv.ParseFloat(value, 64)
+		v, err := strconv.ParseFloat(value, p.Type.Bits())
 		if err != nil {
 			return nil, errors.New("invalid float")
 		}
@@ -1876,6 +2005,10 @@ func parseInto(ctx Context, f reflect.Value, value string, preSplit []string, p 
 			if p.Explode {
 				u := ctx.URL()
 				values = (&u).Query()[p.Name]
+				if values == nil {
+					// Absent, so value holds the comma-separated default.
+					values = strings.Split(value, ",")
+				}
 			} else {
 				values = strings.Split(value, ",")
 			}
@@ -2052,15 +2185,18 @@ func processMultipartMsgBody(form *multipart.Form, op Operation, v reflect.Value
 	return nil
 }
 
-func readForm(ctx Context) (*multipart.Form, *ErrorDetail) {
+func readForm(ctx Context) (*multipart.Form, *contextError, *ErrorDetail) {
 	form, err := ctx.GetMultipartForm()
 	if err != nil {
-		return form, &ErrorDetail{
+		if mbErr, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return nil, bodyTooLarge(mbErr), nil
+		}
+		return form, nil, &ErrorDetail{
 			Location: "body",
 			Message:  "cannot read multipart form: " + err.Error(),
 		}
 	}
-	return form, nil
+	return form, nil, nil
 }
 
 type intoUnmarshaler = func(data []byte, v any) error
@@ -2169,7 +2305,8 @@ func setDefaults(v reflect.Value, defaults *findResult[any]) {
 	})
 }
 
-// readBody reads the message body from ctx into buf, respecting the
+// readBody reads the request body into buf, returning 413 if it exceeds
+// maxBytes (<= 0 means unlimited).
 func readBody(buf io.Writer, ctx Context, maxBytes int64) *contextError {
 	reader := ctx.BodyReader()
 	if reader == nil {
@@ -2179,15 +2316,14 @@ func readBody(buf io.Writer, ctx Context, maxBytes int64) *contextError {
 		defer closer.Close()
 	}
 	if maxBytes > 0 {
-		reader = io.LimitReader(reader, maxBytes)
+		// NopCloser only adapts the type; the defer above closes the real body.
+		reader = http.MaxBytesReader(nil, io.NopCloser(reader), maxBytes)
 	}
-	count, err := io.Copy(buf, reader)
-	if maxBytes > 0 {
-		if count == maxBytes {
-			return &contextError{Code: http.StatusRequestEntityTooLarge, Msg: fmt.Sprintf("request body is too large limit=%d bytes", maxBytes)}
+	if _, err := io.Copy(buf, reader); err != nil {
+		if mbErr, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			// Report the limit that fired, which may come from an upstream MaxBytesReader.
+			return bodyTooLarge(mbErr)
 		}
-	}
-	if err != nil {
 		var nErr net.Error
 		if errors.As(err, &nErr) && nErr.Timeout() {
 			return &contextError{Code: http.StatusRequestTimeout, Msg: "request body read timeout"}
@@ -2196,6 +2332,10 @@ func readBody(buf io.Writer, ctx Context, maxBytes int64) *contextError {
 		return &contextError{Code: http.StatusInternalServerError, Msg: "cannot read request body", Errs: []error{err}}
 	}
 	return nil
+}
+
+func bodyTooLarge(err *http.MaxBytesError) *contextError {
+	return &contextError{Code: http.StatusRequestEntityTooLarge, Msg: fmt.Sprintf("request body is too large limit=%d bytes", err.Limit)}
 }
 
 // AutoRegister auto-detects operation registration methods and registers them
@@ -2225,8 +2365,7 @@ func AutoRegister(api API, server any) {
 	args := []reflect.Value{reflect.ValueOf(server), reflect.ValueOf(api)}
 
 	t := reflect.TypeOf(server)
-	for i := 0; i < t.NumMethod(); i++ {
-		m := t.Method(i)
+	for m := range t.Methods() {
 		if strings.HasPrefix(m.Name, "Register") && len(m.Name) > 8 {
 			m.Func.Call(args)
 		}
@@ -2297,7 +2436,12 @@ func OperationTags(tags ...string) func(o *Operation) {
 }
 
 func convenience[I, O any](api API, method, path string, handler func(context.Context, *I) (*O, error), operationHandlers ...func(o *Operation)) {
-	var o *O
+	// Keep this wrapper minimal, see Register. The typed nil *O is what the ID
+	// and summary generators inspect.
+	Register(api, convenienceOperation(method, path, (*O)(nil), operationHandlers), handler)
+}
+
+func convenienceOperation(method, path string, o any, operationHandlers []func(o *Operation)) Operation {
 	opID := GenerateOperationID(method, path, o)
 	opSummary := GenerateSummary(method, path, o)
 	operation := Operation{
@@ -2319,7 +2463,7 @@ func convenience[I, O any](api API, method, path string, handler func(context.Co
 		operation.Metadata["_convenience_summary"] = opSummary
 		operation.Metadata["_convenience_summary_out"] = o
 	}
-	Register(api, operation, handler)
+	return operation
 }
 
 // Get HTTP operation handler for an API. The handler must be a function that

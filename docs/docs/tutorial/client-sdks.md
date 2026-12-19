@@ -28,7 +28,7 @@ import (
 
 // Options for the CLI.
 type Options struct {
-	Port int `help:"Port to listen on" short:"p" default:"8888"`
+	Port int `doc:"Port to listen on" short:"p" default:"8888"`
 }
 
 // GreetingOutput represents the greeting operation response.
@@ -167,17 +167,6 @@ Congratulations! You just learned:
 -   How to install an SDK generator
 -   How to generate a Go SDK for your API
 -   How to build a client using the SDK to call the API
-
-## External Resources
-
-For a more in-depth real-world example, check out [How to build an API with Go and Huma](https://zuplo.com/blog/how-to-build-an-api-with-go-and-huma) on the Zuplo blog. It covers:
-
--   Creating a new Huma project & defining some endpoints
--   Setting up MongoDB
--   Running the service
--   Hosting our API
--   Creating a project on Zuplo
--   Setting up API key authentication
 
 ## Dive Deeper
 

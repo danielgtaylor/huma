@@ -54,6 +54,10 @@ func TestCamelCases(t *testing.T) {
 
 	// Multi-byte characters should properly lowercase when starting a string.
 	assert.Equal(t, "überStraße", casing.LowerCamel("ÜberStraße"))
+
+	// Nothing left to lowercase.
+	assert.Empty(t, casing.LowerCamel(""))
+	assert.Empty(t, casing.LowerCamel("--"))
 }
 
 func TestSnakeCase(t *testing.T) {
@@ -87,6 +91,23 @@ func TestRemovePart(t *testing.T) {
 
 		return part
 	}))
+}
+
+func TestRemovePartWithMultipleTransforms(t *testing.T) {
+	drop := func(part string) string {
+		if part == "and" {
+			return ""
+		}
+
+		return part
+	}
+
+	// Camel always appends strings.Title, so a removing transform in first
+	// position leaves two transforms for the shifted index.
+	assert.Equal(t, "OneTwo", casing.Camel("and-one-two", drop))
+
+	suffix := func(part string) string { return part + "x" }
+	assert.Equal(t, "onex_twox", casing.Join([]string{"one", "and", "two"}, "_", drop, suffix))
 }
 
 func TestRightAlign(t *testing.T) {

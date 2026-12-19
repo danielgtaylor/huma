@@ -83,7 +83,7 @@
 
 # 安装
 
-通过安装`go get`。请注意，需要 Go 1.25 或更高版本。
+通过安装`go get`。请注意，需要 Go 1.26 或更高版本。
 
 ```sh
 # After: go mod init ...
@@ -112,7 +112,7 @@ import (
 
 // Options for the CLI. Pass `--port` or set the `SERVICE_PORT` env var.
 type Options struct {
-	Port int `help:"Port to listen on" short:"p" default:"8888"`
+	Port int `doc:"Port to listen on" short:"p" default:"8888"`
 }
 
 // GreetingOutput represents the greeting operation response.

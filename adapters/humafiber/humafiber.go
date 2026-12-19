@@ -46,6 +46,8 @@ type fiberWrapper struct {
 	status *int // shared by every WithContext copy so ancestors see the final status
 	orig   fiber.Ctx
 	ctx    context.Context
+	// path is the route's path within the app, group prefix included.
+	path string
 }
 
 // check that fiberWrapper implements huma.Context
@@ -84,6 +86,12 @@ func (c *fiberWrapper) URL() url.URL {
 	return *u
 }
 
+// RoutedPath implements the optional interface used by huma's autopatch and
+// mcp packages.
+func (c *fiberWrapper) RoutedPath() string {
+	return routedPath(c.URL(), c.orig.Route().Path, c.path)
+}
+
 func (c *fiberWrapper) Param(name string) string {
 	return c.orig.Params(name)
 }
@@ -106,14 +114,19 @@ func (c *fiberWrapper) EachHeader(cb func(name, value string)) {
 func (c *fiberWrapper) BodyReader() io.Reader {
 	var orig = c.orig
 	if orig.App().Server().StreamRequestBody {
-		// Streaming is enabled, so send the reader.
+		// Streaming is enabled, so send the reader. Fiber only decodes
+		// Content-Encoding in the buffered Body() (#928, #1058), so this is
+		// passed through raw, matching the net/http adapters (#1111).
 		return orig.Request().BodyStream()
 	}
 	return bytes.NewReader(orig.Body())
 }
 
 func (c *fiberWrapper) GetMultipartForm() (*multipart.Form, error) {
-	return c.orig.MultipartForm()
+	if c.op == nil || c.op.MaxBodyBytes <= 0 {
+		return c.orig.MultipartForm()
+	}
+	return multipartFormWithLimit(c.orig.Request(), c.orig.App().Server(), c.op.MaxBodyBytes)
 }
 
 func (c *fiberWrapper) SetReadDeadline(deadline time.Time) error {
@@ -136,6 +149,12 @@ func (c *fiberWrapper) Status() int {
 }
 
 func (c *fiberWrapper) AppendHeader(name string, value string) {
+	if strings.EqualFold(name, "Set-Cookie") {
+		// Fiber's Append joins values with a comma, which Set-Cookie doesn't
+		// allow, so send each cookie as its own header line.
+		c.orig.Response().Header.Add(name, value)
+		return
+	}
 	c.orig.Append(name, value)
 }
 
@@ -174,10 +193,40 @@ func (c *fiberWrapper) WithContext(ctx context.Context) huma.Context {
 	c.orig.SetContext(ctx)
 	return &fiberWrapper{
 		op:     c.op,
+		path:   c.path,
 		status: c.status,
 		orig:   c.orig,
 		ctx:    ctx,
 	}
+}
+
+// routedPath returns the escaped path of u as the app routes it: a sub-app
+// mounted under a prefix routes it without the prefix. The matched route is the
+// mount prefix followed by the route's path within the app, so the prefix is
+// that many segments of the request path.
+func routedPath(u url.URL, route, appPath string) string {
+	if appPath == "" {
+		return u.EscapedPath()
+	}
+	return dropSegments(u.EscapedPath(), segments(route)-segments(appPath))
+}
+
+// segments counts the segments in a route or request path, ignoring a
+// trailing slash.
+func segments(p string) int {
+	return strings.Count(strings.TrimSuffix(p, "/"), "/")
+}
+
+// dropSegments removes the first n segments from the path p.
+func dropSegments(p string, n int) string {
+	for ; n > 0; n-- {
+		i := strings.IndexByte(p[1:], '/')
+		if i < 0 {
+			return "/"
+		}
+		p = p[i+1:]
+	}
+	return p
 }
 
 // NewContext creates a new Huma context from a fiber context
@@ -225,6 +274,10 @@ func (a *fiberAdapter) Handle(op *huma.Operation, handler func(huma.Context)) {
 	path := op.Path
 	path = strings.ReplaceAll(path, "{", ":")
 	path = strings.ReplaceAll(path, "}", "")
+	appPath := path
+	if g, ok := a.router.(*fiber.Group); ok {
+		appPath = strings.TrimSuffix(g.Prefix, "/") + path
+	}
 	a.router.Add([]string{op.Method}, path, func(c fiber.Ctx) error {
 		var values []*contextWrapperValue
 		c.RequestCtx().VisitUserValuesAll(func(key, value any) {
@@ -235,6 +288,7 @@ func (a *fiberAdapter) Handle(op *huma.Operation, handler func(huma.Context)) {
 		})
 		handler(&fiberWrapper{
 			op:     op,
+			path:   appPath,
 			orig:   c,
 			status: new(int),
 			ctx: &contextWrapper{
@@ -247,14 +301,17 @@ func (a *fiberAdapter) Handle(op *huma.Operation, handler func(huma.Context)) {
 }
 
 func (a *fiberAdapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	resp, err := a.tester.Test(r)
+	// Test gives up after 1s by default, so wait as long as the handler needs.
+	resp, err := a.tester.Test(r, fiber.TestConfig{Timeout: 0})
 	if resp != nil && resp.Body != nil {
 		defer func() {
 			_ = resp.Body.Close()
 		}()
 	}
 	if err != nil {
-		panic(err)
+		// Don't panic (Fiber doesn't recover by default) or echo err (it can quote the raw request).
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
 	}
 	h := w.Header()
 	for k, v := range resp.Header {

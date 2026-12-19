@@ -124,6 +124,16 @@ func (o *OptionalParam[T]) OnParamSet(isSet bool, parsed any) {
 	o.IsSet = isSet
 }
 
+// limitedBodyContext caps the body like a router middleware such as chi's
+// RequestSize would, before huma applies its own limit.
+type limitedBodyContext struct{ embeddedContext }
+
+type embeddedContext huma.Context
+
+func (c limitedBodyContext) BodyReader() io.Reader {
+	return http.MaxBytesReader(nil, io.NopCloser(c.embeddedContext.BodyReader()), 5)
+}
+
 // CountingInner is used to verify resolver traversal skips nil optional fields.
 type CountingInner struct{}
 
@@ -133,6 +143,8 @@ func (b *CountingInner) Resolve(_ huma.Context, _ *huma.PathBuffer) []error {
 	resolverCalls++
 	return nil
 }
+
+const smallMultipartBody = "--B\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nhello\r\n--B--\r\n"
 
 func TestFeatures(t *testing.T) {
 	for _, feature := range []struct {
@@ -871,6 +883,57 @@ func TestFeatures(t *testing.T) {
 			URL:    "/test?test[int]=1&test[uint]=12&test[float]=123.0&test[bool]=true&test[string]=foo&test[any]=foo&test2[foo]=a",
 		},
 		{
+			Name: "param-numeric-overflow",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method: http.MethodGet,
+					Path:   "/test/{uint}",
+				}, func(ctx context.Context, i *struct {
+					Uint  uint8           `path:"uint"`
+					Int   int8            `query:"int"`
+					Float float32         `query:"float"`
+					Map   map[string]int8 `query:"map,deepObject"`
+				}) (*struct{}, error) {
+					t.Fatal("handler should not be called")
+					return nil, nil
+				})
+			},
+			Method: http.MethodGet,
+			URL:    "/test/256?int=128&float=1e39&map[a]=-129",
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				assert.Equal(t, http.StatusUnprocessableEntity, resp.Code)
+				assert.Contains(t, resp.Body.String(), `"location":"path.uint"`)
+				assert.Contains(t, resp.Body.String(), `"location":"query.int"`)
+				assert.Contains(t, resp.Body.String(), `"location":"query.float"`)
+				assert.Contains(t, resp.Body.String(), `"location":"query.map.a"`)
+			},
+		},
+		{
+			Name: "request-body-small-int-out-of-range",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method: http.MethodPut,
+					Path:   "/test",
+				}, func(ctx context.Context, i *struct {
+					Body struct {
+						Int  int8   `json:"int"`
+						Uint uint16 `json:"uint"`
+					}
+				}) (*struct{}, error) {
+					t.Fatal("handler should not be called")
+					return nil, nil
+				})
+			},
+			Method: http.MethodPut,
+			URL:    "/test",
+			Body:   `{"int":128,"uint":65536}`,
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				assert.Equal(t, http.StatusUnprocessableEntity, resp.Code)
+				assert.Contains(t, resp.Body.String(), `"message":"expected number <= 127","location":"body.int"`)
+				assert.Contains(t, resp.Body.String(), `"message":"expected number <= 65535","location":"body.uint"`)
+			},
+		},
+		{
 			Name: "param-deepObject-map-required",
 			Register: func(t *testing.T, api huma.API) {
 				huma.Register(api, huma.Operation{
@@ -970,6 +1033,10 @@ func TestFeatures(t *testing.T) {
 					assert.Equal(t, "foo", input.Body.Name)
 					return nil, nil
 				})
+
+				content := api.OpenAPI().Paths["/body"].Put.RequestBody.Content
+				assert.Len(t, content, 1)
+				assert.NotNil(t, content["application/json"])
 			},
 			Method: http.MethodPut,
 			URL:    "/body",
@@ -1218,8 +1285,8 @@ func TestFeatures(t *testing.T) {
 				}) (*struct{}, error) {
 					assert.Equal(t, "Huma", *input.Body.Name)
 					assert.True(t, *input.Body.Enabled)
-					assert.Equal(t, []*string{Ptr("foo"), Ptr("bar")}, input.Body.Tags)
-					assert.Equal(t, []*int{Ptr(1), Ptr(2), Ptr(3)}, input.Body.Numbers)
+					assert.Equal(t, []*string{new("foo"), new("bar")}, input.Body.Tags)
+					assert.Equal(t, []*int{new(1), new(2), new(3)}, input.Body.Numbers)
 					assert.Equal(t, 1, input.Body.Items[0].ID)
 					assert.True(t, *input.Body.Items[0].Verified)
 					assert.Equal(t, 2, input.Body.Items[1].ID)
@@ -1273,6 +1340,77 @@ func TestFeatures(t *testing.T) {
 			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
 				assert.Equal(t, http.StatusBadRequest, resp.Code)
 			},
+		},
+		{
+			Name: "request-body-case-variant-validated",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method: http.MethodPut,
+					Path:   "/body",
+				}, func(ctx context.Context, input *struct {
+					Body struct {
+						Role string `json:"role" enum:"viewer,editor"`
+					}
+				}) (*struct{}, error) {
+					return nil, nil
+				})
+			},
+			Method: http.MethodPut,
+			URL:    "/body",
+			Body:   `{"role":"viewer","Role":"admin"}`,
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				assert.Equal(t, http.StatusUnprocessableEntity, resp.Code)
+				assert.Contains(t, resp.Body.String(), `"location":"body.role"`)
+			},
+		},
+		{
+			Name: "request-body-duplicate-key",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method: http.MethodPut,
+					Path:   "/body",
+				}, func(ctx context.Context, input *struct {
+					Body struct {
+						Inner *struct {
+							A int `json:"a,omitempty" maximum:"5"`
+						} `json:"inner,omitempty"`
+					}
+				}) (*struct{}, error) {
+					return nil, nil
+				})
+			},
+			Method: http.MethodPut,
+			URL:    "/body",
+			Body:   `{"inner":{"a":9},"inner":{}}`,
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				assert.Equal(t, http.StatusBadRequest, resp.Code)
+				assert.Contains(t, resp.Body.String(), "duplicate object key")
+			},
+		},
+		{
+			Name: "body-example-promoted-to-media-type",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method: http.MethodPut,
+					Path:   "/body",
+				}, func(ctx context.Context, input *struct {
+					Body struct {
+						Name string `json:"name"`
+					} `example:"{\"name\": \"world\"}"`
+				}) (*struct {
+					Body struct {
+						ID string `json:"id"`
+					} `example:"{\"id\": \"abc\"}"`
+				}, error) {
+					return nil, nil
+				})
+				op := api.OpenAPI().Paths["/body"].Put
+				assert.Equal(t, map[string]any{"name": "world"}, op.RequestBody.Content["application/json"].Example)
+				assert.Equal(t, map[string]any{"id": "abc"}, op.Responses["200"].Content["application/json"].Example)
+			},
+			Method: http.MethodPut,
+			URL:    "/body",
+			Body:   `{"name": "world"}`,
 		},
 		{
 			Name: "request-body-nameHint",
@@ -1384,6 +1522,190 @@ func TestFeatures(t *testing.T) {
 			Body:   "foobarbaz",
 			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
 				assert.Equal(t, http.StatusRequestEntityTooLarge, resp.Code)
+			},
+		},
+		{
+			Name: "request-body-at-limit",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method:       http.MethodPut,
+					Path:         "/body",
+					MaxBodyBytes: 12,
+				}, func(ctx context.Context, input *struct {
+					Body struct {
+						Name string `json:"name"`
+					}
+				}) (*struct{}, error) {
+					return nil, nil
+				})
+			},
+			Method: http.MethodPut,
+			URL:    "/body",
+			Body:   `{"name":"x"}`,
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				// Body length equals the limit.
+				assert.Equal(t, http.StatusNoContent, resp.Code, resp.Body.String())
+			},
+		},
+		{
+			Name: "request-body-one-over-limit",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method:       http.MethodPut,
+					Path:         "/body",
+					MaxBodyBytes: 11,
+				}, func(ctx context.Context, input *struct {
+					Body struct {
+						Name string `json:"name"`
+					}
+				}) (*struct{}, error) {
+					return nil, nil
+				})
+			},
+			Method: http.MethodPut,
+			URL:    "/body",
+			Body:   `{"name":"x"}`,
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				assert.Equal(t, http.StatusRequestEntityTooLarge, resp.Code)
+			},
+		},
+		{
+			Name: "request-body-raw-too-large-default",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method: http.MethodPut,
+					Path:   "/raw",
+					// MaxBodyBytes omitted: the 1 MiB default applies.
+				}, func(ctx context.Context, input *struct {
+					RawBody []byte `contentType:"application/octet-stream"`
+				}) (*struct{}, error) {
+					t.Fatal("handler should not be called")
+					return nil, nil
+				})
+			},
+			Method:  http.MethodPut,
+			URL:     "/raw",
+			Headers: map[string]string{"Content-Type": "application/octet-stream"},
+			Body:    strings.Repeat("a", 1024*1024+1),
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				assert.Equal(t, http.StatusRequestEntityTooLarge, resp.Code)
+			},
+		},
+		{
+			Name: "request-body-multipart-at-limit",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method:       http.MethodPost,
+					Path:         "/upload",
+					MaxBodyBytes: int64(len(smallMultipartBody)),
+				}, func(ctx context.Context, input *struct {
+					RawBody multipart.Form
+				}) (*struct{}, error) {
+					assert.Equal(t, []string{"hello"}, input.RawBody.Value["f"])
+					return nil, nil
+				})
+			},
+			Method:  http.MethodPost,
+			URL:     "/upload",
+			Headers: map[string]string{"Content-Type": "multipart/form-data; boundary=B"},
+			Body:    smallMultipartBody,
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				assert.Equal(t, http.StatusNoContent, resp.Code, resp.Body.String())
+			},
+		},
+		{
+			Name: "request-body-multipart-too-large",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method:       http.MethodPost,
+					Path:         "/upload",
+					MaxBodyBytes: int64(len(smallMultipartBody)) - 1,
+				}, func(ctx context.Context, input *struct {
+					// The resolver error must not override the 413.
+					ResolverCustomStatus
+					RawBody multipart.Form
+				}) (*struct{}, error) {
+					t.Fatal("handler should not be called")
+					return nil, nil
+				})
+			},
+			Method:  http.MethodPost,
+			URL:     "/upload",
+			Headers: map[string]string{"Content-Type": "multipart/form-data; boundary=B"},
+			Body:    smallMultipartBody,
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				assert.Equal(t, http.StatusRequestEntityTooLarge, resp.Code)
+				assert.Contains(t, resp.Body.String(), fmt.Sprintf("limit=%d bytes", len(smallMultipartBody)-1))
+			},
+		},
+		{
+			Name: "request-body-unlimited",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method:       http.MethodPut,
+					Path:         "/body",
+					MaxBodyBytes: -1,
+				}, func(ctx context.Context, input *struct {
+					Body struct {
+						Name string `json:"name"`
+					}
+				}) (*struct{}, error) {
+					return nil, nil
+				})
+			},
+			Method: http.MethodPut,
+			URL:    "/body",
+			Body:   `{"name":"` + strings.Repeat("x", 1<<20+1) + `"}`,
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				assert.Equal(t, http.StatusNoContent, resp.Code, resp.Body.String())
+			},
+		},
+		{
+			Name: "request-body-upstream-limit",
+			Register: func(t *testing.T, api huma.API) {
+				api.UseMiddleware(func(ctx huma.Context, next func(huma.Context)) {
+					next(limitedBodyContext{ctx})
+				})
+				huma.Register(api, huma.Operation{
+					Method:       http.MethodPut,
+					Path:         "/body",
+					MaxBodyBytes: -1,
+				}, func(ctx context.Context, input *struct {
+					Body struct {
+						Name string `json:"name"`
+					}
+				}) (*struct{}, error) {
+					return nil, nil
+				})
+			},
+			Method: http.MethodPut,
+			URL:    "/body",
+			Body:   `{"name":"x"}`,
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				assert.Equal(t, http.StatusRequestEntityTooLarge, resp.Code)
+				assert.Contains(t, resp.Body.String(), "limit=5 bytes")
+			},
+		},
+		{
+			Name: "request-body-raw-unlimited",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method:       http.MethodPut,
+					Path:         "/raw",
+					MaxBodyBytes: -1,
+				}, func(ctx context.Context, input *struct {
+					RawBody []byte `contentType:"application/octet-stream"`
+				}) (*struct{}, error) {
+					assert.Len(t, input.RawBody, 2*1024*1024)
+					return nil, nil
+				})
+			},
+			Method:  http.MethodPut,
+			URL:     "/raw",
+			Headers: map[string]string{"Content-Type": "application/octet-stream"},
+			Body:    strings.Repeat("a", 2*1024*1024),
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				assert.Equal(t, http.StatusNoContent, resp.Code)
 			},
 		},
 		{
@@ -1836,6 +2158,65 @@ Hello, World!
 			Body:    `--SimpleBoundary--`,
 		},
 		{
+			Name: "request-body-multipart-value-defaults",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method: http.MethodPost,
+					Path:   "/upload",
+				}, func(ctx context.Context, input *struct {
+					RawBody huma.MultipartFormFiles[struct {
+						Name  string   `form:"name" default:"anon" required:"false"`
+						Count int      `form:"count" default:"3" required:"false"`
+						Tags  []string `form:"tags" default:"a,b" required:"false"`
+						Given string   `form:"given" default:"x" required:"false"`
+						Nums  []int    `form:"nums" contentType:"application/json" default:"[1,2]" required:"false"`
+					}]
+				}) (*struct{}, error) {
+					data := input.RawBody.Data()
+					assert.Equal(t, "anon", data.Name)
+					assert.Equal(t, 3, data.Count)
+					assert.Equal(t, []string{"a", "b"}, data.Tags)
+					assert.Equal(t, "y", data.Given)
+					return nil, nil
+				})
+			},
+			Method:  http.MethodPost,
+			URL:     "/upload",
+			Headers: map[string]string{"Content-Type": "multipart/form-data; boundary=SimpleBoundary"},
+			Body: `--SimpleBoundary
+Content-Disposition: form-data; name="given"
+
+y
+--SimpleBoundary
+Content-Disposition: form-data; name="count"
+
+
+--SimpleBoundary--`,
+		},
+		{
+			Name: "request-body-multipart-value-default-required",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method: http.MethodPost,
+					Path:   "/upload",
+				}, func(ctx context.Context, input *struct {
+					RawBody huma.MultipartFormFiles[struct {
+						Count int `form:"count" default:"3"`
+					}]
+				}) (*struct{}, error) {
+					return nil, nil
+				})
+			},
+			Method:  http.MethodPost,
+			URL:     "/upload",
+			Headers: map[string]string{"Content-Type": "multipart/form-data; boundary=SimpleBoundary"},
+			Body:    `--SimpleBoundary--`,
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				assert.Equal(t, http.StatusUnprocessableEntity, resp.Code)
+				assert.Contains(t, resp.Body.String(), "required form parameter is missing")
+			},
+		},
+		{
 			Name: "request-body-multipart-file-decoded-bad-cardinality",
 			Register: func(t *testing.T, api huma.API) {
 				huma.Register(api, huma.Operation{
@@ -2120,6 +2501,11 @@ Content-Disposition: form-data; name="file"; filename="test.js"
 				mpContent := api.OpenAPI().Paths["/upload"].Post.RequestBody.Content["multipart/form-data"]
 				assert.Equal(t, "object", mpContent.Schema.Type)
 				assert.Equal(t, "binary", mpContent.Schema.Properties["filename"].Format)
+
+				// Multipart is exempt from the body defaults.
+				op := api.OpenAPI().Paths["/upload"].Post
+				assert.Zero(t, op.BodyReadTimeout)
+				assert.Zero(t, op.MaxBodyBytes)
 			},
 			Method:  http.MethodPost,
 			URL:     "/upload",
@@ -2439,22 +2825,27 @@ Content-Type: text/plain
 			Name: "response-headers",
 			Register: func(t *testing.T, api huma.API) {
 				type Resp struct {
-					Str          string    `header:"str"`
-					Int          int       `header:"int"`
-					Uint         uint      `header:"uint"`
-					Float        float64   `header:"float"`
-					Bool         bool      `header:"bool"`
-					Date         time.Time `header:"date"`
-					Empty        string    `header:"empty"`
-					CustomTime   time.Time `header:"custom-time" timeFormat:"2006-01-02"`
-					WithoutTag   string    // No header tag - SHOULD be set as a header using field name.
-					LastModified time.Time // No header tag - SHOULD be set as a header using field name.
+					Str          string      `header:"str"`
+					Int          int         `header:"int"`
+					Uint         uint        `header:"uint"`
+					Float        float64     `header:"float"`
+					Bool         bool        `header:"bool"`
+					Date         time.Time   `header:"date"`
+					Empty        string      `header:"empty"`
+					CustomTime   time.Time   `header:"custom-time" timeFormat:"2006-01-02"`
+					ZonedDate    time.Time   `header:"zoned-date"`
+					ZonedCustom  time.Time   `header:"zoned-custom" timeFormat:"15:04 -0700"`
+					PtrDate      *time.Time  `header:"ptr-date"`
+					SliceDates   []time.Time `header:"slice-dates"`
+					WithoutTag   string      // No header tag - SHOULD be set as a header using field name.
+					LastModified time.Time   // No header tag - SHOULD be set as a header using field name.
 				}
 
 				huma.Register(api, huma.Operation{
 					Method: http.MethodGet,
 					Path:   "/response-headers",
 				}, func(ctx context.Context, input *struct{}) (*Resp, error) {
+					zoned := time.Date(2023, 1, 1, 13, 0, 0, 0, time.FixedZone("CET", 3600))
 					return &Resp{
 						Str:          "str",
 						Int:          1,
@@ -2463,6 +2854,10 @@ Content-Type: text/plain
 						Bool:         true,
 						Date:         time.Date(2023, 1, 1, 12, 0, 0, 0, time.UTC),
 						CustomTime:   time.Date(2023, 6, 15, 10, 30, 0, 0, time.UTC),
+						ZonedDate:    time.Date(2023, 1, 1, 13, 0, 0, 0, time.FixedZone("CET", 3600)),
+						ZonedCustom:  time.Date(2023, 1, 1, 13, 0, 0, 0, time.FixedZone("CET", 3600)),
+						PtrDate:      &zoned,
+						SliceDates:   []time.Time{zoned, zoned.Add(time.Hour)},
 						WithoutTag:   "without-tag-value",
 						LastModified: time.Date(2023, 6, 15, 10, 30, 0, 0, time.UTC),
 					}, nil
@@ -2498,6 +2893,10 @@ Content-Type: text/plain
 				assert.Equal(t, "Sun, 01 Jan 2023 12:00:00 GMT", resp.Header().Get("Date"))
 				assert.Empty(t, resp.Header().Values("Empty"))
 				assert.Equal(t, "2023-06-15", resp.Header().Get("Custom-Time"))
+				assert.Equal(t, "Sun, 01 Jan 2023 12:00:00 GMT", resp.Header().Get("Zoned-Date"))
+				assert.Equal(t, "13:00 +0100", resp.Header().Get("Zoned-Custom"))
+				assert.Equal(t, "Sun, 01 Jan 2023 12:00:00 GMT", resp.Header().Get("Ptr-Date"))
+				assert.Equal(t, []string{"Sun, 01 Jan 2023 12:00:00 GMT", "Sun, 01 Jan 2023 13:00:00 GMT"}, resp.Header().Values("Slice-Dates"))
 
 				// Surface-level fields without tags should be set using field name.
 				assert.Equal(t, "without-tag-value", resp.Header().Get("WithoutTag"))
@@ -2919,10 +3318,10 @@ Content-Type: text/plain
 			},
 			Method: http.MethodGet,
 			URL:    "/transform",
-Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
-	assert.Equal(t, http.StatusOK, resp.Code)
-	assert.JSONEq(t, `null`, resp.Body.String())
-},
+			Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
+				assert.Equal(t, http.StatusOK, resp.Code)
+				assert.JSONEq(t, `null`, resp.Body.String())
+			},
 		},
 		{
 			Name: "schema-url-from-x-forwarded-host",
@@ -3640,6 +4039,79 @@ Assert: func(t *testing.T, resp *httptest.ResponseRecorder) {
 	}
 }
 
+func TestQueryArrayDefaults(t *testing.T) {
+	type input struct {
+		Exploded []string `query:"exploded,explode" default:"a,b"`
+		Plain    []string `query:"plain" default:"a,b"`
+		Optional []string `query:"optional,explode"`
+	}
+
+	_, api := humatest.New(t)
+	var got *input
+	huma.Get(api, "/defaults", func(ctx context.Context, in *input) (*struct{}, error) {
+		got = in
+		return nil, nil
+	})
+
+	for _, tc := range []struct {
+		name     string
+		query    string
+		exploded []string
+		plain    []string
+	}{
+		{"absent", "", []string{"a", "b"}, []string{"a", "b"}},
+		{"unrelated", "?other=value", []string{"a", "b"}, []string{"a", "b"}},
+		{"explicit", "?exploded=x&exploded=y&plain=x,y", []string{"x", "y"}, []string{"x", "y"}},
+		{"single", "?exploded=x&plain=x", []string{"x"}, []string{"x"}},
+		{"literal comma", "?exploded=x%2Cy", []string{"x,y"}, []string{"a", "b"}},
+		{"explicit empty", "?exploded=&plain=", []string{""}, []string{"a", "b"}},
+		{"empty first value", "?exploded=&exploded=x", []string{"", "x"}, []string{"a", "b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got = nil
+			resp := api.Get("/defaults" + tc.query)
+			require.Equal(t, http.StatusNoContent, resp.Code, resp.Body.String())
+			assert.Equal(t, tc.exploded, got.Exploded)
+			assert.Equal(t, tc.plain, got.Plain)
+			assert.Nil(t, got.Optional)
+		})
+	}
+}
+
+func TestQueryArrayJSONDefaults(t *testing.T) {
+	type input struct {
+		Ints     []int    `query:"ints" default:"[1,2]"`
+		Strings  []string `query:"strings" default:"[\"a\",\"b\"]"`
+		Exploded []int    `query:"exploded,explode" default:"[3,4]"`
+		Header   []int    `header:"X-Ints" default:"[5]"`
+		Cookie   []int    `cookie:"ints" default:"[6,7]"`
+		Numbers  []int    `query:"numbers" default:" [1e2, 2.0]"`
+		Scalar   string   `query:"scalar" default:"[1,2]"`
+	}
+
+	_, api := humatest.New(t)
+	var got *input
+	huma.Get(api, "/defaults", func(ctx context.Context, in *input) (*struct{}, error) {
+		got = in
+		return nil, nil
+	})
+
+	resp := api.Get("/defaults")
+	require.Equal(t, http.StatusNoContent, resp.Code, resp.Body.String())
+	assert.Equal(t, []int{1, 2}, got.Ints)
+	assert.Equal(t, []string{"a", "b"}, got.Strings)
+	assert.Equal(t, []int{3, 4}, got.Exploded)
+	assert.Equal(t, []int{5}, got.Header)
+	assert.Equal(t, []int{6, 7}, got.Cookie)
+	assert.Equal(t, []int{100, 2}, got.Numbers)
+	assert.Equal(t, "[1,2]", got.Scalar)
+
+	resp = api.Get("/defaults?ints=7&exploded=8")
+	require.Equal(t, http.StatusNoContent, resp.Code, resp.Body.String())
+	assert.Equal(t, []int{7}, got.Ints)
+	assert.Equal(t, []int{8}, got.Exploded)
+}
+
 // TestMultipartJSONContentTypeMatching ensures the `contentType` tag is matched
 // as a media type: parameters like `charset` and structured `+json` suffixes
 // still select JSON handling.
@@ -4351,6 +4823,35 @@ func TestPointerDefaultPanics(t *testing.T) {
 	})
 }
 
+func TestInvalidParamDefaultPanics(t *testing.T) {
+	// Bad defaults would otherwise fail per request, blaming the client.
+	_, app := humatest.New(t, huma.DefaultConfig("Test API", "1.0.0"))
+
+	assert.PanicsWithError(t, "value 128 overflows int8 for field 'Value': schema is invalid", func() {
+		huma.Register(app, huma.Operation{
+			Method: http.MethodGet,
+			Path:   "/query",
+		}, func(ctx context.Context, input *struct {
+			Value int8 `query:"value" default:"128"`
+		}) (*struct{}, error) {
+			return nil, nil
+		})
+	})
+
+	assert.PanicsWithError(t, "value 128 overflows int8 for field 'Value': schema is invalid", func() {
+		huma.Register(app, huma.Operation{
+			Method: http.MethodGet,
+			Path:   "/deep-overflow",
+		}, func(ctx context.Context, input *struct {
+			Test struct {
+				Value int8 `json:"value" default:"128"`
+			} `query:"test,deepObject"`
+		}) (*struct{}, error) {
+			return nil, nil
+		})
+	})
+}
+
 func TestConvenienceMethods(t *testing.T) {
 	_, api := humatest.New(t, huma.DefaultConfig("Test API", "1.0.0"))
 
@@ -4483,7 +4984,7 @@ func TestCustomSchemaErrors(t *testing.T) {
 						Properties: map[string]*huma.Schema{
 							"test": {
 								Type:    huma.TypeInteger,
-								Minimum: Ptr(10.0),
+								Minimum: new(10.0),
 							},
 						},
 					},
@@ -4974,6 +5475,27 @@ func TestWriteResponseTransformErrorStatus(t *testing.T) {
 
 	assert.Equal(t, http.StatusInternalServerError, res.StatusCode)
 	assert.Contains(t, string(body), "error transforming response")
+}
+
+func TestMiddlewareDoesNotRunForUnmatchedRoute(t *testing.T) {
+	// #933: unmatched routes are answered by the router, never Huma middleware.
+	_, api := humatest.New(t)
+	ran := false
+	api.UseMiddleware(func(ctx huma.Context, next func(huma.Context)) {
+		ran = true
+		next(ctx)
+	})
+	huma.Get(api, "/matched", func(ctx context.Context, input *struct{}) (*struct{}, error) {
+		return &struct{}{}, nil
+	})
+
+	res := api.Get("/unmatched")
+	assert.Equal(t, http.StatusNotFound, res.Code)
+	assert.False(t, ran, "middleware should not run for an unmatched route")
+
+	res = api.Get("/matched")
+	assert.Equal(t, http.StatusNoContent, res.Code)
+	assert.True(t, ran, "middleware should run for a matched route")
 }
 
 func TestGroupModifierErrorsDocumented(t *testing.T) {

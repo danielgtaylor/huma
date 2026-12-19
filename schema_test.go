@@ -74,6 +74,11 @@ func (t *TypedArrayWithCustomDesc) TransformSchema(r huma.Registry, s *huma.Sche
 	return s
 }
 
+// TextArrayID mirrors third-party UUID types: a byte array decoded from text.
+type TextArrayID [16]byte
+
+func (id *TextArrayID) UnmarshalText([]byte) error { return nil }
+
 var _ huma.SchemaTransformer = (*CustomSchemaPtr)(nil)
 
 type CustomSchemaPtr struct {
@@ -90,16 +95,16 @@ type TypedStringWithCustomLength string
 func (c TypedStringWithCustomLength) Schema(r huma.Registry) *huma.Schema {
 	return &huma.Schema{
 		Type:      "string",
-		MinLength: Ptr(1),
-		MaxLength: Ptr(10),
+		MinLength: new(1),
+		MaxLength: new(10),
 	}
 }
 
 type TypedIntegerWithCustomLimits int
 
 func (c *TypedIntegerWithCustomLimits) TransformSchema(r huma.Registry, s *huma.Schema) *huma.Schema {
-	s.Minimum = Ptr(float64(1))
-	s.Maximum = Ptr(float64(10))
+	s.Minimum = new(float64(1))
+	s.Maximum = new(float64(10))
 	return s
 }
 
@@ -119,7 +124,7 @@ func TestSchema(t *testing.T) {
 		},
 		{
 			name:     "bool-pointer",
-			input:    Ptr(true),
+			input:    new(true),
 			expected: `{"type": ["boolean", "null"]}`,
 		},
 		{
@@ -174,7 +179,7 @@ func TestSchema(t *testing.T) {
 		},
 		{
 			name:     "time-pointer",
-			input:    Ptr(time.Now()),
+			input:    new(time.Now()),
 			expected: `{"type": ["string", "null"], "format": "date-time"}`,
 		},
 		{
@@ -572,6 +577,23 @@ func TestSchema(t *testing.T) {
 			}`,
 		},
 		{
+			name: "field-default-text-unmarshaler",
+			input: struct {
+				Value MyDate `json:"value" default:"2020-01-02T00:00:00Z"`
+			}{},
+			expected: `{
+				"type": "object",
+				"properties": {
+					"value": {
+						"type": "string",
+						"default": "2020-01-02T00:00:00Z"
+					}
+				},
+				"additionalProperties": false,
+				"required": ["value"]
+			}`,
+		},
+		{
 			name: "field-optional-without-name",
 			input: struct {
 				Value string `json:",omitempty"`
@@ -950,6 +972,32 @@ func TestSchema(t *testing.T) {
 			}`,
 		},
 		{
+			name: "field-pointer-string-array",
+			input: struct {
+				IP    *net.IP      `json:"ip"`
+				Bytes *[]byte      `json:"bytes"`
+				ID    *TextArrayID `json:"id"`
+			}{},
+			expected: `{
+				"type": "object",
+				"additionalProperties": false,
+				"properties": {
+					"ip": {
+						"type": ["string", "null"],
+						"format": "ipv4"
+					},
+					"bytes": {
+						"type": ["string", "null"],
+						"contentEncoding": "base64"
+					},
+					"id": {
+						"type": ["string", "null"]
+					}
+				},
+				"required": ["ip", "bytes", "id"]
+			}`,
+		},
+		{
 			name: "field-non-nullable-array",
 			input: struct {
 				Int []int64 `json:"int" nullable:"false"`
@@ -1093,6 +1141,128 @@ func TestSchema(t *testing.T) {
 				Value []int `json:"value" default:"[true]"`
 			}{},
 			panics: `invalid number tag value 'true' for field 'Value[0]': schema is invalid`,
+		},
+		{
+			name: "panic-default-int-overflow",
+			input: struct {
+				Value int8 `json:"value" default:"128"`
+			}{},
+			panics: `value 128 overflows int8 for field 'Value': schema is invalid`,
+		},
+		{
+			name: "panic-default-uint-negative",
+			input: struct {
+				Value *uint16 `json:"value" default:"-1"`
+			}{},
+			panics: `value -1 overflows *uint16 for field 'Value': schema is invalid`,
+		},
+		{
+			name: "panic-default-float-overflow",
+			input: struct {
+				Value float32 `json:"value" default:"1e39"`
+			}{},
+			panics: `value 1e+39 overflows float32 for field 'Value': schema is invalid`,
+		},
+		{
+			name: "panic-default-array-item-overflow",
+			input: struct {
+				Value []int16 `json:"value" default:"[1,40000]"`
+			}{},
+			panics: `value 40000 overflows int16 for field 'Value': schema is invalid`,
+		},
+		{
+			name: "field-default-int-bounds",
+			input: struct {
+				Min int8  `json:"min" default:"-128"`
+				Max uint8 `json:"max" default:"255"`
+			}{},
+			expected: `{
+				"additionalProperties":false,
+				"properties":{
+					"min":{"type":"integer","format":"int32","minimum":-128,"maximum":127,"default":-128},
+					"max":{"type":"integer","format":"int32","minimum":0,"maximum":255,"default":255}
+				},
+				"required":["min","max"],
+				"type":"object"
+			}`,
+		},
+		{
+			name: "field-small-int-bounds",
+			input: struct {
+				I16    int16  `json:"i16"`
+				U16    uint16 `json:"u16"`
+				Tagged int8   `json:"tagged" minimum:"0" maximum:"100"`
+			}{},
+			expected: `{
+				"additionalProperties":false,
+				"properties":{
+					"i16":{"type":"integer","format":"int32","minimum":-32768,"maximum":32767},
+					"u16":{"type":"integer","format":"int32","minimum":0,"maximum":65535},
+					"tagged":{"type":"integer","format":"int32","minimum":0,"maximum":100}
+				},
+				"required":["i16","u16","tagged"],
+				"type":"object"
+			}`,
+		},
+		{
+			name: "field-int-bound-tags-at-limits",
+			input: struct {
+				I32 int32  `json:"i32" maximum:"8"`
+				I8  int8   `json:"i8" exclusiveMinimum:"-129" exclusiveMaximum:"128"`
+				I64 int64  `json:"i64" maximum:"9223372036854775807"`
+				U64 uint64 `json:"u64" maximum:"18446744073709551615"`
+			}{},
+			expected: `{
+				"additionalProperties":false,
+				"properties":{
+					"i32":{"type":"integer","format":"int32","maximum":8},
+					"i8":{"type":"integer","format":"int32","minimum":-128,"maximum":127,"exclusiveMinimum":-129,"exclusiveMaximum":128},
+					"i64":{"type":"integer","format":"int64","maximum":9223372036854775807},
+					"u64":{"type":"integer","format":"int64","minimum":0,"maximum":18446744073709551615}
+				},
+				"required":["i32","i8","i64","u64"],
+				"type":"object"
+			}`,
+		},
+		{
+			name: "panic-maximum-out-of-range",
+			input: struct {
+				Value int8 `json:"value" maximum:"500"`
+			}{},
+			panics: `maximum 500 for field 'Value' is outside the range of int8: schema is invalid`,
+		},
+		{
+			name: "panic-minimum-negative-uint",
+			input: struct {
+				Value uint `json:"value" minimum:"-1"`
+			}{},
+			panics: `minimum -1 for field 'Value' is outside the range of uint: schema is invalid`,
+		},
+		{
+			name: "panic-exclusive-maximum-out-of-range",
+			input: struct {
+				Value uint8 `json:"value" exclusiveMaximum:"257"`
+			}{},
+			panics: `exclusiveMaximum 257 for field 'Value' is outside the range of uint8: schema is invalid`,
+		},
+		{
+			name: "panic-array-item-bound-out-of-range",
+			input: struct {
+				Value []int16 `json:"value" maximum:"40000"`
+			}{},
+			panics: `maximum 40000 for field 'Value' is outside the range of int16: schema is invalid`,
+		},
+		{
+			name: "field-non-integer-schema-skips-range-check",
+			input: struct {
+				Value TextLevel `json:"value" minimum:"-1"`
+			}{},
+			expected: `{
+				"additionalProperties":false,
+				"properties":{"value":{"type":"string","minimum":-1}},
+				"required":["value"],
+				"type":"object"
+			}`,
 		},
 		{
 			name: "panic-json-object",
@@ -1441,6 +1611,13 @@ func (d *MyDate) UnmarshalText(data []byte) error {
 
 var _ encoding.TextUnmarshaler = (*MyDate)(nil)
 
+// TextLevel is a uint8 on the wire as a string, so integer range checks skip it.
+type TextLevel uint8
+
+func (l *TextLevel) UnmarshalText(data []byte) error {
+	return nil
+}
+
 func TestCustomDateType(t *testing.T) {
 	type O struct {
 		Date MyDate `json:"date"`
@@ -1491,7 +1668,7 @@ func TestCustomUnmarshalType(t *testing.T) {
 	r := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)
 	s := r.Schema(reflect.TypeFor[O](), false, "")
 	assert.Equal(t, "integer", s.Properties["field"].Type, s)
-	assert.Equal(t, Ptr(float64(10)), s.Properties["field"].Maximum, s)
+	assert.Equal(t, new(float64(10)), s.Properties["field"].Maximum, s)
 	assert.InDelta(t, float64(5), s.Properties["field"].Examples[0], 0, s.Properties["field"])
 
 	// Confirm the field works as expected when loading JSON.
@@ -1564,6 +1741,114 @@ func TestMarshalDiscriminator(t *testing.T) {
 			}
 		}
 	}`, string(b))
+}
+
+func TestSchemaRoundTrip(t *testing.T) {
+	in := `{
+		"type": "object",
+		"x-custom": "yes",
+		"additionalProperties": false,
+		"required": ["name"],
+		"properties": {
+			"name": {"type": ["string", "null"], "minLength": 2, "pattern": "^a"},
+			"tags": {"type": "object", "additionalProperties": {"type": "integer"}}
+		}
+	}`
+
+	var s huma.Schema
+	require.NoError(t, json.Unmarshal([]byte(in), &s))
+	assert.True(t, s.Properties["name"].Nullable)
+
+	b, err := json.Marshal(&s)
+	require.NoError(t, err)
+	assert.JSONEq(t, in, string(b))
+
+	r := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)
+	pb := huma.NewPathBuffer([]byte{}, 0)
+	res := &huma.ValidateResult{}
+	huma.Validate(r, &s, pb, huma.ModeWriteToServer, map[string]any{
+		"name":  "b",
+		"tags":  map[string]any{"a": "x"},
+		"extra": true,
+	}, res)
+	assert.Len(t, res.Errors, 4)
+
+	// Covers every key MarshalJSON emits so the two field lists can't drift.
+	all := `{
+		"type": "string",
+		"title": "t",
+		"description": "d",
+		"$ref": "#/components/schemas/Foo",
+		"format": "binary",
+		"contentMediaType": "application/octet-stream",
+		"contentEncoding": "base64",
+		"default": "a",
+		"examples": ["a"],
+		"items": {"type": "string"},
+		"additionalProperties": true,
+		"properties": {"a": {"type": "string"}},
+		"enum": ["a"],
+		"const": "a",
+		"minimum": 1,
+		"exclusiveMinimum": 1,
+		"maximum": 2,
+		"exclusiveMaximum": 2,
+		"multipleOf": 1,
+		"minLength": 1,
+		"maxLength": 2,
+		"pattern": "a",
+		"patternDescription": "p",
+		"minItems": 1,
+		"maxItems": 2,
+		"uniqueItems": true,
+		"required": ["a"],
+		"dependentRequired": {"a": ["b"]},
+		"minProperties": 1,
+		"maxProperties": 2,
+		"readOnly": true,
+		"writeOnly": true,
+		"deprecated": true,
+		"oneOf": [{"type": "string"}],
+		"anyOf": [{"type": "string"}],
+		"allOf": [{"type": "string"}],
+		"not": {"type": "integer"},
+		"discriminator": {"propertyName": "a", "mapping": {"a": "#/components/schemas/A"}},
+		"x-ext": {"nested": [1]},
+		"x-other": true
+	}`
+	var full huma.Schema
+	require.NoError(t, json.Unmarshal([]byte(all), &full))
+	b, err = json.Marshal(&full)
+	require.NoError(t, err)
+	assert.JSONEq(t, all, string(b))
+
+	// Decoding into a reused Schema must not see the previous type.
+	var reused huma.Schema
+	require.NoError(t, json.Unmarshal([]byte(`{"type": "object"}`), &reused))
+	require.NoError(t, json.Unmarshal([]byte(`{"type": ["string", "null"]}`), &reused))
+	assert.Equal(t, "string", reused.Type)
+	assert.True(t, reused.Nullable)
+
+	var addlNull huma.Schema
+	require.NoError(t, json.Unmarshal([]byte(`{"type": "object", "additionalProperties": null}`), &addlNull))
+	assert.Nil(t, addlNull.AdditionalProperties)
+
+	for _, bad := range []string{
+		`[]`,
+		`{"title": 1}`,
+		`{"type": 1}`,
+		`{"additionalProperties": 1}`,
+		`{"type": ["string", "integer"]}`,
+		`{"type": ["null"]}`,
+		`{"pattern": "("}`,
+		`{"properties": {"a": null}}`,
+		`{"oneOf": [null]}`,
+		`{"anyOf": [null]}`,
+		`{"allOf": [null]}`,
+	} {
+		var bs huma.Schema
+		require.Error(t, json.Unmarshal([]byte(bad), &bs), bad)
+	}
 }
 
 func TestSchemaArrayNotNullable(t *testing.T) {

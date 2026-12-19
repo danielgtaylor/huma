@@ -4,6 +4,7 @@ package sse
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -49,8 +50,18 @@ type bodyStreamer interface {
 // Message is a single SSE message. There is no `event` field as this is
 // handled by the `eventTypeMap` when registering the operation.
 type Message struct {
-	ID    int
-	Data  any
+	// IDString, if set, is written as the SSE `id:` field and takes precedence
+	// over [Message.ID]. It must not contain CR, LF or NUL.
+	IDString string
+	// ID is written as the `id:` field when positive and [Message.IDString] is
+	// empty.
+	//
+	// Deprecated: use [Message.IDString], which also supports "0" and
+	// non-numeric IDs.
+	ID int
+	// Data is JSON-encoded into the event's `data:` field.
+	Data any
+	// Retry, if set, is the client reconnection delay in milliseconds.
 	Retry int
 	// Comment, if set, is written as one or more SSE comment lines (each line
 	// prefixed with a colon and ignored by clients). It may accompany an event
@@ -83,6 +94,19 @@ func (s Sender) Comment(comment string) error {
 // to the client. Flushing is handled automatically as long as the adapter's
 // `BodyWriter` implements `http.Flusher`.
 func Register[I any](api huma.API, op huma.Operation, eventTypeMap map[string]any, f func(ctx context.Context, input *I, send Sender)) {
+	// Keep this wrapper minimal: Go compiles a separate copy of the body for
+	// each input type, so all non-generic work lives in the helpers below.
+	typeToEvent := addEventStreamResponse(api, &op, eventTypeMap)
+	huma.Register(api, op, func(ctx context.Context, input *I) (*huma.StreamResponse, error) {
+		return streamResponse(typeToEvent, func(ctx context.Context, send Sender) {
+			f(ctx, input, send)
+		}), nil
+	})
+}
+
+// addEventStreamResponse documents the SSE response on the operation and
+// returns the lookup used to name each sent event by its data type.
+func addEventStreamResponse(api huma.API, op *huma.Operation, eventTypeMap map[string]any) map[reflect.Type]string {
 	// Start by defining the SSE schema & operation response.
 	if op.Responses == nil {
 		op.Responses = map[string]*huma.Response{}
@@ -108,8 +132,11 @@ func Register[I any](api huma.API, op huma.Operation, eventTypeMap map[string]an
 			Type:  huma.TypeObject,
 			Properties: map[string]*huma.Schema{
 				"id": {
-					Type:        huma.TypeInteger,
 					Description: "The event ID.",
+					OneOf: []*huma.Schema{
+						{Type: huma.TypeInteger},
+						{Type: huma.TypeString},
+					},
 				},
 				"event": {
 					Type:        huma.TypeString,
@@ -148,39 +175,40 @@ func Register[I any](api huma.API, op huma.Operation, eventTypeMap map[string]an
 		Schema: schema,
 	}
 
-	// Register the operation with the API, using the built-in streaming
-	// response callback functionality. This will call the user's `f` function
-	// and provide a `send` function to simplify sending messages.
-	huma.Register(api, op, func(ctx context.Context, input *I) (*huma.StreamResponse, error) {
-		return &huma.StreamResponse{
-			Body: func(ctx huma.Context) {
-				ctx.SetHeader("Content-Type", "text/event-stream")
-				// Commit response headers immediately so the client's
-				// EventSource.onopen fires without waiting for the first event.
-				ctx.SetStatus(http.StatusOK)
+	return typeToEvent
+}
 
-				// Adapters whose response writer can't be flushed synchronously
-				// (e.g. Fiber/fasthttp) implement bodyStreamer and stream through
-				// a callback; everything else writes to BodyWriter directly.
-				if bs, ok := ctx.(bodyStreamer); ok {
-					bs.StreamBody(func(w io.Writer) {
-						stream(ctx.Context(), w, typeToEvent, input, f)
-					})
+// streamResponse uses the built-in streaming response callback functionality
+// to call `run` with a `send` function that simplifies sending messages.
+func streamResponse(typeToEvent map[reflect.Type]string, run func(ctx context.Context, send Sender)) *huma.StreamResponse {
+	return &huma.StreamResponse{
+		Body: func(ctx huma.Context) {
+			ctx.SetHeader("Content-Type", "text/event-stream")
+			// Commit response headers immediately so the client's
+			// EventSource.onopen fires without waiting for the first event.
+			ctx.SetStatus(http.StatusOK)
 
-					return
-				}
+			// Adapters whose response writer can't be flushed synchronously
+			// (e.g. Fiber/fasthttp) implement bodyStreamer and stream through
+			// a callback; everything else writes to BodyWriter directly.
+			if bs, ok := ctx.(bodyStreamer); ok {
+				bs.StreamBody(func(w io.Writer) {
+					stream(ctx.Context(), w, typeToEvent, run)
+				})
 
-				stream(ctx.Context(), ctx.BodyWriter(), typeToEvent, input, f)
-			},
-		}, nil
-	})
+				return
+			}
+
+			stream(ctx.Context(), ctx.BodyWriter(), typeToEvent, run)
+		},
+	}
 }
 
 // stream runs the SSE send loop against a single writer: it discovers the
 // writer's flush and write-deadline support, builds the send function, and
 // invokes the user handler. It is shared by the direct-write path and the
 // bodyStreamer callback path.
-func stream[I any](reqCtx context.Context, w io.Writer, typeToEvent map[reflect.Type]string, input *I, f func(ctx context.Context, input *I, send Sender)) {
+func stream(reqCtx context.Context, w io.Writer, typeToEvent map[reflect.Type]string, run func(ctx context.Context, send Sender)) {
 	encoder := json.NewEncoder(w)
 
 	// Get the flusher/deadliner from the writer if possible.
@@ -238,7 +266,14 @@ func stream[I any](reqCtx context.Context, w io.Writer, typeToEvent map[reflect.
 		}
 
 		// Write optional fields.
-		if msg.ID > 0 {
+		if msg.IDString != "" {
+			// Line breaks would inject extra fields and NUL makes clients ignore
+			// the ID. Not stripped, as clients echo the ID back in Last-Event-ID.
+			if strings.ContainsAny(msg.IDString, "\r\n\x00") {
+				return errors.New("sse: IDString must not contain CR, LF or NUL")
+			}
+			w.Write([]byte("id: " + msg.IDString + "\n"))
+		} else if msg.ID > 0 {
 			w.Write(fmt.Appendf(nil, "id: %d\n", msg.ID))
 		}
 		if msg.Retry > 0 {
@@ -286,5 +321,5 @@ func stream[I any](reqCtx context.Context, w io.Writer, typeToEvent map[reflect.
 	}
 
 	// Call the user-provided SSE handler.
-	f(reqCtx, input, send)
+	run(reqCtx, send)
 }

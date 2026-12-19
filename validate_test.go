@@ -15,10 +15,6 @@ import (
 	"github.com/danielgtaylor/huma/v2/validation"
 )
 
-func Ptr[T any](v T) *T {
-	return &v
-}
-
 func mapTo[A, B any](s []A, f func(A) B) []B {
 	r := make([]B, len(s))
 	for i, v := range s {
@@ -1067,11 +1063,106 @@ var validateTests = []struct {
 		errs:  []string{"expected length <= 3"},
 	},
 	{
+		name: "case-insensitive variant alongside exact key fail",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" maxLength:\"3\""
+		}](),
+		input: map[string]any{"value": "ok", "VALUE": "fails"},
+		errs:  []string{"expected length <= 3"},
+	},
+	{
+		name: "case-insensitive variant dependent required fail",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value,omitempty\" dependentRequired:\"other\""
+			Other string "json:\"other,omitempty\""
+		}](),
+		input: map[string]any{"VALUE": "x"},
+		errs:  []string{"expected property other to be present when value is present"},
+	},
+	{
+		name: "case-insensitive variant dependent required with null exact key fail",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value,omitempty\" dependentRequired:\"other\""
+			Other string "json:\"other,omitempty\""
+		}](),
+		input: map[string]any{"value": nil, "VALUE": "x"},
+		errs:  []string{"expected property other to be present when value is present"},
+	},
+	{
+		name: "case-insensitive variant dependent required satisfied success",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value,omitempty\" dependentRequired:\"other\""
+			Other string "json:\"other,omitempty\""
+		}](),
+		input: map[string]any{"VALUE": "x", "other": "y"},
+	},
+	{
+		name: "case-insensitive multiple variants fail",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" maxLength:\"3\""
+		}](),
+		input: map[string]any{"VALUE": "ok", "Value": "fails"},
+		errs:  []string{"expected length <= 3"},
+	},
+	{
+		name: "case-insensitive null variant success",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value,omitempty\" maxLength:\"3\""
+		}](),
+		input: map[string]any{"value": "ok", "VALUE": nil},
+	},
+	{
+		name: "case-insensitive null variant required fail",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\""
+		}](),
+		input: map[string]any{"VALUE": nil},
+		errs:  []string{"expected string"},
+	},
+	{
+		name: "case-insensitive variant without additional properties fail",
+		typ: reflect.TypeFor[struct {
+			_     struct{} "additionalProperties:\"false\""
+			Value string   "json:\"value\" maxLength:\"3\""
+		}](),
+		input: map[string]any{"value": "ok", "VALUE": "fails"},
+		errs:  []string{"expected length <= 3"},
+	},
+	{
+		name: "case-insensitive nested variant fail",
+		typ: reflect.TypeFor[struct {
+			Inner struct {
+				A int "json:\"a\" maximum:\"5\""
+			} "json:\"inner\""
+		}](),
+		input: map[string]any{"inner": map[string]any{"a": 1}, "INNER": map[string]any{"a": 9}},
+		errs:  []string{"expected number <= 5"},
+	},
+	{
+		name: "case-insensitive variant matching several properties fail",
+		typ: reflect.TypeFor[struct {
+			Lower string "json:\"ab,omitempty\" maxLength:\"3\""
+			Upper string "json:\"AB,omitempty\""
+		}](),
+		input: map[string]any{"Ab": "fails"},
+		errs:  []string{"expected length <= 3"},
+	},
+	{
+		name:    "case-sensitive variant with additional properties success",
+		before:  func() { huma.ValidateStrictCasing = true },
+		cleanup: func() { huma.ValidateStrictCasing = false },
+		typ: reflect.TypeFor[struct {
+			_     struct{} "additionalProperties:\"true\""
+			Value string   "json:\"value\" maxLength:\"3\""
+		}](),
+		input: map[string]any{"value": "ok", "Value": "ignored"},
+	},
+	{
 		name:    "case-sensive fail",
 		before:  func() { huma.ValidateStrictCasing = true },
 		cleanup: func() { huma.ValidateStrictCasing = false },
 		typ: reflect.TypeFor[struct {
-			Value string "json:\"value\""
+			Value string "json:\"value\" maxLength:\"3\""
 		}](),
 		input: map[string]any{"VaLuE": "fails due to casing"},
 		errs: []string{
@@ -1227,6 +1318,37 @@ var validateTests = []struct {
 		}](),
 		input: map[string]any{"value": "three"},
 		errs:  []string{"expected value to be one of \"one, two\""},
+	},
+	{
+		// Regression for issue #1181: enum values may be arrays/objects decoded
+		// from JSON, which are uncomparable and must not panic on ==.
+		name: "enum array value success",
+		s: &huma.Schema{
+			Enum: []any{[]any{"a"}, []any{"b"}},
+		},
+		input: []any{"a"},
+	},
+	{
+		name: "enum array value not in enum",
+		s: &huma.Schema{
+			Enum: []any{[]any{"a"}, []any{"b"}},
+		},
+		input: []any{"c"},
+		errs:  []string{"expected value to be one of \"[a], [b]\""},
+	},
+	{
+		name: "enum object value success",
+		s: &huma.Schema{
+			Enum: []any{map[string]any{"a": 1.0}},
+		},
+		input: map[string]any{"a": 1.0},
+	},
+	{
+		name: "enum array of interface holding slice",
+		s: &huma.Schema{
+			Enum: []any{[1]any{[]any{"a"}}},
+		},
+		input: [1]any{[]any{"a"}},
 	},
 	{
 		name: "const string success",
@@ -1431,8 +1553,8 @@ var validateTests = []struct {
 		name: "oneOf fail multi",
 		s: &huma.Schema{
 			OneOf: []*huma.Schema{
-				{Type: huma.TypeNumber, Minimum: Ptr(float64(5))},
-				{Type: huma.TypeNumber, Maximum: Ptr(float64(10))},
+				{Type: huma.TypeNumber, Minimum: new(float64(5))},
+				{Type: huma.TypeNumber, Maximum: new(float64(10))},
 			},
 		},
 		input: 8,
@@ -1442,8 +1564,8 @@ var validateTests = []struct {
 		name: "anyOf success",
 		s: &huma.Schema{
 			AnyOf: []*huma.Schema{
-				{Type: huma.TypeNumber, Minimum: Ptr(float64(5))},
-				{Type: huma.TypeNumber, Maximum: Ptr(float64(10))},
+				{Type: huma.TypeNumber, Minimum: new(float64(5))},
+				{Type: huma.TypeNumber, Maximum: new(float64(10))},
 			},
 		},
 		input: 8,
@@ -1452,19 +1574,67 @@ var validateTests = []struct {
 		name: "anyOf fail",
 		s: &huma.Schema{
 			AnyOf: []*huma.Schema{
-				{Type: huma.TypeNumber, Minimum: Ptr(float64(5))},
-				{Type: huma.TypeNumber, Minimum: Ptr(float64(10))},
+				{Type: huma.TypeNumber, Minimum: new(float64(5))},
+				{Type: huma.TypeNumber, Minimum: new(float64(10))},
 			},
 		},
 		input: 1,
 		errs:  []string{"expected value to match at least one schema but matched none"},
 	},
 	{
+		name:  "null success",
+		s:     &huma.Schema{Type: huma.TypeNull},
+		input: nil,
+	},
+	{
+		name:  "expected null",
+		s:     &huma.Schema{Type: huma.TypeNull},
+		input: "x",
+		errs:  []string{"expected null"},
+	},
+	{
+		name: "anyOf nullable success",
+		s: &huma.Schema{
+			AnyOf: []*huma.Schema{
+				{Type: huma.TypeNumber, Minimum: new(float64(40))},
+				{Type: huma.TypeNull},
+			},
+		},
+		input: nil,
+	},
+	{
+		name: "anyOf nullable fail",
+		s: &huma.Schema{
+			AnyOf: []*huma.Schema{
+				{Type: huma.TypeNumber, Minimum: new(float64(40))},
+				{Type: huma.TypeNull},
+			},
+		},
+		input: 10,
+		errs:  []string{"expected value to match at least one schema but matched none"},
+	},
+	{
+		name:  "null mismatch skips enum",
+		s:     &huma.Schema{Type: huma.TypeNull, Enum: []any{nil}},
+		input: "x",
+		errs:  []string{"expected null"},
+	},
+	{
+		name: "oneOf nullable success",
+		s: &huma.Schema{
+			OneOf: []*huma.Schema{
+				{Type: huma.TypeString},
+				{Type: huma.TypeNull},
+			},
+		},
+		input: "x",
+	},
+	{
 		name: "allOf success",
 		s: &huma.Schema{
 			AllOf: []*huma.Schema{
-				{Type: huma.TypeNumber, Minimum: Ptr(float64(5))},
-				{Type: huma.TypeNumber, Maximum: Ptr(float64(10))},
+				{Type: huma.TypeNumber, Minimum: new(float64(5))},
+				{Type: huma.TypeNumber, Maximum: new(float64(10))},
 			},
 		},
 		input: 8,
@@ -1473,8 +1643,8 @@ var validateTests = []struct {
 		name: "allOf fail",
 		s: &huma.Schema{
 			AllOf: []*huma.Schema{
-				{Type: huma.TypeNumber, Minimum: Ptr(float64(5))},
-				{Type: huma.TypeNumber, Maximum: Ptr(float64(10))},
+				{Type: huma.TypeNumber, Minimum: new(float64(5))},
+				{Type: huma.TypeNumber, Maximum: new(float64(10))},
 			},
 		},
 		input: 12,
@@ -1578,7 +1748,7 @@ var validateTests = []struct {
 			},
 		},
 		input: map[string]any{"inputType": 1},
-		errs:  []string{validation.MsgExpectedString},
+		errs:  []string{validation.MsgExpectedString, validation.MsgExpectedMatchExactlyOneSchema},
 	},
 	{
 		name: "discriminator: propertyName not explicitly mapped",
@@ -1724,8 +1894,10 @@ func ExampleModelValidator() {
 	// []
 }
 
-var BenchValidatePB *huma.PathBuffer
-var BenchValidateRes *huma.ValidateResult
+var (
+	BenchValidatePB  *huma.PathBuffer
+	BenchValidateRes *huma.ValidateResult
+)
 
 func BenchmarkValidate(b *testing.B) {
 	pb := huma.NewPathBuffer([]byte(""), 0)
@@ -1781,6 +1953,34 @@ type Cat struct {
 type Dog struct {
 	Color string `json:"color" enum:"black,white,brown"`
 	Kind  string `json:"kind" enum:"dog"`
+}
+
+func TestValidateAnyOfRefOrNull(t *testing.T) {
+	registry := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)
+	catSchema := registry.Schema(reflect.TypeFor[Cat](), true, "Cat")
+
+	s := &huma.Schema{
+		AnyOf: []*huma.Schema{
+			{Ref: catSchema.Ref},
+			{Type: huma.TypeNull},
+		},
+	}
+	s.PrecomputeMessages()
+
+	pb := huma.NewPathBuffer([]byte(""), 0)
+	res := &huma.ValidateResult{}
+
+	huma.Validate(registry, s, pb, huma.ModeWriteToServer, nil, res)
+	assert.Empty(t, res.Errors)
+
+	res.Reset()
+	huma.Validate(registry, s, pb, huma.ModeWriteToServer, map[string]any{"kind": "cat", "name": "felix"}, res)
+	assert.Empty(t, res.Errors)
+
+	res.Reset()
+	huma.Validate(registry, s, pb, huma.ModeWriteToServer, map[string]any{"kind": "cat", "name": "c"}, res)
+	require.Len(t, res.Errors, 1)
+	assert.Contains(t, res.Errors[0].Error(), "expected value to match at least one schema but matched none")
 }
 
 func Test_validateWithDiscriminator(t *testing.T) {
@@ -1880,6 +2080,14 @@ func Test_validateWithDiscriminator(t *testing.T) {
 			},
 			wantErrs: []string{validation.MsgExpectedMatchExactlyOneSchema},
 		},
+		{
+			name: "non-string kind",
+			input: map[string]any{
+				"kind": 5,
+				"name": "meow",
+			},
+			wantErrs: []string{validation.MsgExpectedMatchExactlyOneSchema},
+		},
 	}
 
 	for _, tc := range tests {
@@ -1900,6 +2108,78 @@ func TestPathBuffer_WithIndex_ReturnsExpectedString(t *testing.T) {
 	pb.Push("prefix")
 
 	assert.Equal(t, "prefix[1]", pb.WithIndex(1))
+}
+
+func TestPathBuffer_PopKeyWithSeparators(t *testing.T) {
+	pb := huma.NewPathBuffer([]byte{}, 0)
+	pb.Push("tags")
+	pb.Push("a.b")
+	pb.Pop()
+	assert.Equal(t, "tags", pb.String())
+	pb.Push("a[0]")
+	pb.Pop()
+	assert.Equal(t, "tags", pb.String())
+	pb.Pop()
+	assert.Empty(t, pb.String())
+}
+
+func TestPathBuffer_PopIntoPrefix(t *testing.T) {
+	pb := huma.NewPathBuffer([]byte("a.b"), 3)
+	pb.Pop()
+	assert.Equal(t, "a", pb.String())
+}
+
+func TestValidateDiscriminatorMissingPropertyLocation(t *testing.T) {
+	registry := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)
+	catSchema := registry.Schema(reflect.TypeFor[Cat](), true, "Cat")
+	dogSchema := registry.Schema(reflect.TypeFor[Dog](), true, "Dog")
+	s := &huma.Schema{
+		Type: huma.TypeArray,
+		Items: &huma.Schema{
+			Type:  huma.TypeObject,
+			OneOf: []*huma.Schema{{Ref: catSchema.Ref}, {Ref: dogSchema.Ref}},
+			Discriminator: &huma.Discriminator{
+				PropertyName: "kind",
+				Mapping:      map[string]string{"cat": catSchema.Ref, "dog": dogSchema.Ref},
+			},
+		},
+	}
+
+	pb := huma.NewPathBuffer([]byte{}, 0)
+	pb.Push("body")
+	res := &huma.ValidateResult{}
+	huma.Validate(registry, s, pb, huma.ModeWriteToServer, []any{map[string]any{}, map[string]any{}}, res)
+
+	require.Len(t, res.Errors, 2)
+	assert.Equal(t, "body[0].kind", res.Errors[0].(*huma.ErrorDetail).Location)
+	assert.Equal(t, "body[1].kind", res.Errors[1].(*huma.ErrorDetail).Location)
+	assert.Equal(t, "body", pb.String())
+}
+
+func TestValidateMapKeyWithSeparatorsLocation(t *testing.T) {
+	type Body struct {
+		Tags   map[string]int `json:"tags"`
+		Zcount int            `json:"zcount"`
+	}
+
+	registry := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)
+	s := huma.SchemaFromType(registry, reflect.TypeFor[Body]())
+
+	for _, key := range []string{"plain", "a.b", "a[0]"} {
+		t.Run(key, func(t *testing.T) {
+			pb := huma.NewPathBuffer([]byte{}, 0)
+			res := &huma.ValidateResult{}
+			huma.Validate(registry, s, pb, huma.ModeWriteToServer, map[string]any{
+				"tags":   map[string]any{key: "not-an-int"},
+				"zcount": "not-an-int",
+			}, res)
+
+			require.Len(t, res.Errors, 2)
+			assert.Contains(t, res.Errors[0].Error(), "(tags."+key+": not-an-int)")
+			assert.Contains(t, res.Errors[1].Error(), "(zcount: not-an-int)")
+			assert.Empty(t, pb.String())
+		})
+	}
 }
 
 func TestValidateUnresolvedSchemaRefNoPanic(t *testing.T) {

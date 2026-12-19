@@ -44,7 +44,7 @@ if err != nil {
 
 ## Body Size Limits
 
-By default each operation has a 1 MiB request body size limit. This can be changed by setting `huma.Operation.MaxBodyBytes` to a different value when registering the operation. If the request body is larger than the limit then a `413 Request Entity Too Large` error will be returned.
+By default each operation has a 1 MiB request body size limit. This can be changed by setting `huma.Operation.MaxBodyBytes` to a different value when registering the operation. If the request body is larger than the limit then a `413 Request Entity Too Large` error will be returned. Multipart form bodies have no default limit; set `MaxBodyBytes` explicitly.
 
 ```go title="code.go" hl_lines="6"
 huma.Register(api, huma.Operation{
@@ -60,6 +60,14 @@ huma.Register(api, huma.Operation{
 ```
 
 Keep in mind that the body is read into memory before being passed to the handler function.
+
+## Compressed Request Bodies
+
+Huma does not decode `Content-Encoding` on request bodies, and neither do the `net/http` based adapters. Use a router middleware such as Echo's [`middleware.Decompress`](https://echo.labstack.com/docs/middleware/decompress) if you need it.
+
+!!! warning "Fiber"
+
+    Fiber's buffered `Body()` decodes compressed bodies, so `humafiber` does too by default. With `StreamRequestBody` enabled the raw stream is passed through undecoded, like the other adapters.
 
 ## Dive Deeper
 
