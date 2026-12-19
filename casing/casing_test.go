@@ -112,6 +112,8 @@ func TestRemovePartWithMultipleTransforms(t *testing.T) {
 
 func TestRightAlign(t *testing.T) {
 	assert.Equal(t, "stream_1080p", casing.Snake("Stream1080P"))
+	assert.Equal(t, "bitrate_64kbps", casing.Snake("bitrate 64kbps"))
+	assert.Equal(t, "bitrate_2500mbps", casing.Snake("bitrate 2500mbps"))
 
 	// Custom align words
 	assert.Equal(t, "test_123foo", casing.Join(casing.MergeNumbers(casing.Split("test 123 foo"), "FOO"), "_"))
