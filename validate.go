@@ -567,7 +567,9 @@ func Validate(r Registry, s *Schema, path *PathBuffer, mode ValidateMode, v any,
 			}
 		}
 		if s.MultipleOf != nil {
-			if r := math.Mod(num, *s.MultipleOf); math.Abs(r) > 1e-9 && math.Abs(r-*s.MultipleOf) > 1e-9 {
+			// math.Mod keeps the sign of num, so compare the absolute remainder
+			// to allow for float error on negative values too.
+			if r := math.Abs(math.Mod(num, *s.MultipleOf)); r > 1e-9 && math.Abs(r-*s.MultipleOf) > 1e-9 {
 				res.Add(path, v, s.msgMultipleOf)
 			}
 		}
