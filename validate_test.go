@@ -867,6 +867,29 @@ var validateTests = []struct {
 		errs:  []string{"expected integer"},
 	},
 	{
+		name: "map any properties with additional properties schema success",
+		s: &huma.Schema{
+			Type: huma.TypeObject,
+			Properties: map[string]*huma.Schema{
+				"name": {Type: huma.TypeString},
+			},
+			AdditionalProperties: &huma.Schema{Type: huma.TypeInteger},
+		},
+		input: map[any]any{"name": "foo", "extra": 1},
+	},
+	{
+		name: "map any additional properties schema fail",
+		s: &huma.Schema{
+			Type: huma.TypeObject,
+			Properties: map[string]*huma.Schema{
+				"name": {Type: huma.TypeString},
+			},
+			AdditionalProperties: &huma.Schema{Type: huma.TypeInteger},
+		},
+		input: map[any]any{"name": "foo", "extra": "bar"},
+		errs:  []string{"expected integer"},
+	},
+	{
 		name: "map minProps success",
 		typ: reflect.TypeFor[struct {
 			Value map[string]int "json:\"value\" minProperties:\"1\""
