@@ -6,13 +6,13 @@ Handler functions can return errors instead of a successful response. There are 
 
 ```go title="code.go" hl_lines="7-8"
 huma.Register(api, huma.Operation{
-		OperationID: "get-thing",
-		Method:      http.MethodGet,
-		Path:        "/things/{thing-id}",
-		Summary:     "Get a thing by ID",
+	OperationID: "get-thing",
+	Method:      http.MethodGet,
+	Path:        "/things/{thing-id}",
+	Summary:     "Get a thing by ID",
 }, func(ctx context.Context, input *ThingRequest) (*struct{}, error) {
-		// Return a 404 Not Found error
-		return nil, huma.Error404NotFound("thing not found")
+	// Return a 404 Not Found error
+	return nil, huma.Error404NotFound("thing not found")
 })
 ```
 

@@ -175,10 +175,10 @@ huma.Register(api, huma.Operation{
 		NoTagBindingFile          huma.FormFile   `contentType:"text/plain"`
 		MyGreeting                string          `form:"greeting" minLength:"6"`
 		SomeNumbers               []int           `form:"numbers"`
-		NonTaggedValuesAreIgnored string  // ignored
+		NonTaggedValuesAreIgnored string          // ignored
 		// Field content is unmarshalled and validated
-		MyStruct 				  SomeStruct      `form:"my_struct" contentType:"application/json"`
-		MyStructSlice 			  []SomeStruct    `form:"my_struct_slice" contentType:"application/json"`
+		MyStruct      SomeStruct   `form:"my_struct" contentType:"application/json"`
+		MyStructSlice []SomeStruct `form:"my_struct_slice" contentType:"application/json"`
 	}]
 }) (*struct{}, error) {
 	// The raw multipart.Form body is again available under input.RawBody.Form.
@@ -217,7 +217,7 @@ huma.Register(api, huma.Operation{
 
 	// Flag for checking optional file existence.
 	if formData.NoTagBindingFile.IsSet {
-		fmt.Println("The form contained a file entry with name 'NoTagBinding'!")
+		fmt.Println("The form contained a file entry with name 'NoTagBindingFile'!")
 	}
 	return nil, nil
 })
