@@ -693,8 +693,8 @@ func TestSchemaEdgeCases(t *testing.T) {
 	}
 }
 
-// A tool whose operation answers with no body, such as a 204, still returns a
-// text block with its required text member, empty.
+// MCP requires text on every text block; validating clients reject a 204
+// result without it.
 func TestToolsCallNoContent(t *testing.T) {
 	_, base := humatest.New(t)
 	api, _ := mcp.Attach(base, mcp.Options{Name: "test-mcp", Version: "0.1.0"})
@@ -703,9 +703,7 @@ func TestToolsCallNoContent(t *testing.T) {
 		ID string `path:"id"`
 	}) (*struct{}, error) {
 		return nil, nil
-	}, mcp.Tool(mcp.WithName("delete_thing")), func(o *huma.Operation) {
-		o.DefaultStatus = http.StatusNoContent
-	})
+	}, mcp.Tool(mcp.WithName("delete_thing")))
 
 	out := rpc(t, base, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_thing","arguments":{"id":"thing-1"}}}`)
 
