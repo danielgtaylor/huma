@@ -14,6 +14,9 @@ import (
 //		"application/json": huma.DefaultJSONFormat,
 //		"json":             huma.DefaultJSONFormat,
 //	}
+//
+// It uses encoding/json. To use encoding/json/v2 (Go 1.27+) instead, import
+// the formats/jsonv2 package, which replaces this value.
 var DefaultJSONFormat = Format{
 	Marshal: func(w io.Writer, v any) error {
 		enc := json.NewEncoder(w)
