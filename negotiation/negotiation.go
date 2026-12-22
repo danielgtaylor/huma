@@ -9,10 +9,21 @@ import (
 	"strings"
 )
 
+// parseQ returns the weight from a `q=0.5` parameter. The second return value
+// is false if the parameter is not a valid weight.
+func parseQ(param string) (float64, bool) {
+	if len(param) < 2 || (param[0] != 'q' && param[0] != 'Q') || param[1] != '=' {
+		return 0, false
+	}
+	q, err := strconv.ParseFloat(param[2:], 64)
+	return q, err == nil
+}
+
 // SelectQValue selects and returns the best value from the allowed set
 // given a header with optional quality values, as you would get for an
 // Accept or Accept-Encoding header. The *first* item in allowed is preferred
-// if there is a tie. If nothing matches, returns an empty string.
+// if there is a tie. Values with a weight of 0 are not acceptable to the client
+// and are never selected. If nothing matches, returns an empty string.
 func SelectQValue(header string, allowed []string) string {
 	formats := strings.Split(header, ",")
 	best := ""
@@ -30,11 +41,15 @@ func SelectQValue(header string, allowed []string) string {
 
 		// Default weight to 1 if no value is passed.
 		q := 1.0
-		if len(parts) > 1 {
-			trimmed := strings.Trim(parts[1], " \t")
-			if strings.HasPrefix(trimmed, "q=") {
-				q, _ = strconv.ParseFloat(trimmed[2:], 64)
+		for _, param := range parts[1:] {
+			if parsed, ok := parseQ(strings.Trim(param, " \t")); ok {
+				q = parsed
 			}
+		}
+
+		if q <= 0 {
+			// The client explicitly does not accept this format.
+			continue
 		}
 
 		// Prefer the first one if there is a tie.
@@ -54,20 +69,25 @@ func SelectQValueFast(header string, allowed []string) string {
 	bestQ := 0.0
 
 	name := ""
+	q := 1.0
 	start := 0
 	end := 0
 
 	for pos, char := range header {
 		// Format is like "a; q=0.5, b;q=1.0,c; q=0.3"
 		if char == ';' {
-			name = header[start : end+1]
+			if name == "" {
+				name = header[start : end+1]
+			} else if parsed, ok := parseQ(header[start : end+1]); ok {
+				// The weight can follow other parameters, e.g. "a;v=1;q=0.5".
+				q = parsed
+			}
 			start = pos + 1
 			end = start
 			continue
 		}
 
 		if char == ',' || pos == len(header)-1 {
-			q := 1.0
 			if char != ',' && char != ' ' && char != '\t' {
 				// Update the end if it's not a comma or whitespace (i.e. end of string).
 				end = pos
@@ -77,29 +97,21 @@ func SelectQValueFast(header string, allowed []string) string {
 				// or the end of the string so whatever we have is the name.
 				// Example: "a, b, c"
 				name = header[start : end+1]
-			} else {
-				if len(header) > end+1 && start+2 <= end+1 {
-					if parsed, _ := strconv.ParseFloat(header[start+2:end+1], 64); parsed > 0 {
-						q = parsed
-					}
-				}
+			} else if parsed, ok := parseQ(header[start : end+1]); ok {
+				q = parsed
 			}
 			start = pos + 1
 			end = start
 
 			found := slices.Contains(allowed, name)
 
-			if !found {
-				// Skip formats we don't support.
-				name = ""
-				continue
-			}
-
-			if q > bestQ || (q == bestQ && name == allowed[0]) {
+			// Skip formats we don't support or the client explicitly does not accept.
+			if found && q > 0 && (q > bestQ || (q == bestQ && name == allowed[0])) {
 				bestQ = q
 				best = name
 			}
 			name = ""
+			q = 1.0
 			continue
 		}
 
