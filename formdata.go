@@ -16,13 +16,31 @@ type FormFile struct {
 	Filename    string // Filename as declared in the multipart form field, if any
 }
 
+// formFilesCloser is implemented by MultipartFormFiles to close opened files.
+type formFilesCloser interface {
+	closeFiles()
+}
+
 type MultipartFormFiles[T any] struct {
 	Form *multipart.Form
 	data *T
+
+	opened []FormFile // successfully opened files, closed if the handler is skipped
 }
 
 func (m *MultipartFormFiles[T]) Data() *T {
 	return m.data
+}
+
+// closeFiles closes every file opened by Decode. It is used when the request
+// is rejected after decoding, because the handler never runs to close them.
+func (m *MultipartFormFiles[T]) closeFiles() {
+	for _, f := range m.opened {
+		if f.File != nil {
+			_ = f.Close()
+		}
+	}
+	m.opened = nil
 }
 
 type MimeTypeValidator struct {
@@ -131,6 +149,10 @@ func (m *MultipartFormFiles[T]) Decode(opMediaType *MediaType, formValueParser f
 				f.Close()
 			}
 		}
+	}
+
+	if errors == nil {
+		m.opened = opened
 	}
 
 	formValueParser(value)
