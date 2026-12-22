@@ -113,6 +113,8 @@ The following special types are supported out of the box:
 
 `uuid.UUID` is the [standard library type](https://pkg.go.dev/uuid) added in Go 1.27, and requires building with Go 1.27+.
 
+`url.URL` works for parameters but not in a JSON body, since `encoding/json` can't decode a string into it. Use a `string` field with `format:"uri"` there.
+
 You can override this default behavior if needed as described in [Schema Customization](./schema-customization.md) and [Request Validation](./request-validation.md), e.g. setting a custom `format` tag for IPv6.
 
 ### Other Body Types
@@ -182,8 +184,8 @@ huma.Register(api, huma.Operation{
 	}]
 }) (*struct{}, error) {
 	// The raw multipart.Form body is again available under input.RawBody.Form.
-	// E.g. input.RawBody.Form.File("file")
-	// E.g. input.RawBody.Form.Value("greeting")
+	// E.g. input.RawBody.Form.File["file"]
+	// E.g. input.RawBody.Form.Value["greeting"]
 
 	// The processed input struct is available under input.RawBody.Data().
 	formData := input.RawBody.Data()

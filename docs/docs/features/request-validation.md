@@ -182,7 +182,7 @@ Similar to how the standard library JSON unmarshaler works, it is recommended to
 ```go title="code.go"
 type MyInput struct {
 	Body struct {
-		Enabled *bool `json:"enabled" default:"true"`
+		Enabled *bool `json:"enabled,omitempty" default:"true"`
 	}
 }
 ```

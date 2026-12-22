@@ -21,7 +21,7 @@ type Options struct {
 func main() {
 	// Then, create the CLI.
 	cli := humacli.New(func(hooks humacli.Hooks, opts *Options) {
-		fmt.Printf("I was run with debug:%v host:%v port%v\n",
+		fmt.Printf("I was run with debug:%v host:%v port:%v\n",
 			opts.Debug, opts.Host, opts.Port)
 	})
 
