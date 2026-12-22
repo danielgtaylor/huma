@@ -71,7 +71,7 @@ huma.Get(api, "/things/{thing-id}", func(ctx context.Context, input *YourInput) 
 })
 ```
 
-In the example above, the generated operation ID is `get-things-by-thing-id` with a summary of `Get things by id`. Note that any spaces in an operation ID will be automatically replaced with hyphens (e.g. `my operation` becomes `my-operation`) to ensure compatibility with various tools.
+In the example above, the generated operation ID is `get-things-by-thing-id` with a summary of `Get things by thing ID`. Note that any spaces in an operation ID will be automatically replaced with hyphens (e.g. `my operation` becomes `my-operation`) to ensure compatibility with various tools.
 
 To customize these, override `huma.GenerateOperationID(method, path string, response any)` for operation IDs and `huma.GenerateSummary(method, path string, response any)` for summaries.
 

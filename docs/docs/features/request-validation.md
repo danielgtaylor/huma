@@ -114,6 +114,7 @@ The following additional tags are supported on model fields:
 | -------------------- | ------------------------------------------ | ------------------------------- |
 | `doc`                | Describe the field                         | `doc:"Who to greet"`            |
 | `format`             | Format hint for the field                  | `format:"date-time"`            |
+| `encoding`           | Sets `contentEncoding` in the schema       | `encoding:"base64"`             |
 | `enum`               | A comma-separated list of possible values  | `enum:"one,two,three"`          |
 | `const`              | A constant value that the field must equal | `const:"fixed-value"`           |
 | `default`            | Default value                              | `default:"123"`                 |
@@ -160,6 +161,18 @@ Built-in string formats include:
 | `regex`                           | Regular expression              | `[a-z]+`                               |
 | `uuid`                            | UUID                            | `550e8400-e29b-41d4-a716-446655440000` |
 
+### Content Encoding
+
+Use `encoding:"base64"` on a string field to document its encoding and have Huma check for base64 text during request validation.
+
+```go
+type Payload struct {
+	Data string `json:"data" encoding:"base64"`
+}
+```
+
+For example, `{"data":"aGVsbG8="}` passes the encoding check and `{"data":"%%%"}` fails it. Other `encoding` values only annotate the schema. Huma already generates a string schema with `contentEncoding: base64` for `[]byte` fields.
+
 ### Defaults
 
 The `default` field validation tag listed above is used to both document the existence of a server-side default value as well as to automatically have Huma set that value for you. This is useful for fields that are optional but have a default value if not provided.
@@ -169,7 +182,7 @@ Similar to how the standard library JSON unmarshaler works, it is recommended to
 ```go title="code.go"
 type MyInput struct {
 	Body struct {
-		Enabled *bool `json:"enabled" default:"true"`
+		Enabled *bool `json:"enabled,omitempty" default:"true"`
 	}
 }
 ```

@@ -8,17 +8,21 @@ Huma includes built-in support for an OpenAPI 3 extension that enables CLI auto-
 
 ```go
 o := api.OpenAPI()
-o.Components.SecuritySchemes["my-scheme"] = &huma.SecurityScheme{
-	Type: "oauth2",
-	// ... security scheme definition ...
+o.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
+	"my-scheme": {
+		Type: "oauth2",
+		// ... security scheme definition ...
+	},
 }
-o.Extensions["x-cli-config"] = huma.AutoConfig{
-	Security: "my-scheme",
-	Params: map[string]string{
-		"client_id": "abc123",
-		"authorize_url": "https://example.tld/authorize",
-		"token_url": "https://example.tld/token",
-		"scopes": "read,write",
+o.Extensions = map[string]any{
+	"x-cli-config": huma.AutoConfig{
+		Security: "my-scheme",
+		Params: map[string]string{
+			"client_id":     "abc123",
+			"authorize_url": "https://example.tld/authorize",
+			"token_url":     "https://example.tld/token",
+			"scopes":        "read,write",
+		},
 	},
 }
 ```

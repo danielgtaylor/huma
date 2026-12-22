@@ -458,6 +458,18 @@ func toFloat64(v any) (float64, bool) {
 	}
 }
 
+// toString returns the underlying value of a string or named string type.
+func toString(v any) (string, bool) {
+	if s, ok := v.(string); ok {
+		return s, true
+	}
+	value := reflect.ValueOf(v)
+	if value.Kind() == reflect.String {
+		return value.String(), true
+	}
+	return "", false
+}
+
 // Validate an input value against a schema, collecting errors in the validation
 // result object. If successful, `res.Errors` will be empty. It is suggested
 // to use a `sync.Pool` to reuse the PathBuffer and ValidateResult objects,
@@ -567,7 +579,9 @@ func Validate(r Registry, s *Schema, path *PathBuffer, mode ValidateMode, v any,
 			}
 		}
 		if s.MultipleOf != nil {
-			if r := math.Mod(num, *s.MultipleOf); math.Abs(r) > 1e-9 && math.Abs(r-*s.MultipleOf) > 1e-9 {
+			// math.Mod keeps the sign of num, so compare the absolute remainder
+			// to allow for float error on negative values too.
+			if r := math.Abs(math.Mod(num, *s.MultipleOf)); r > 1e-9 && math.Abs(r-*s.MultipleOf) > 1e-9 {
 				res.Add(path, v, s.msgMultipleOf)
 			}
 		}
@@ -684,6 +698,16 @@ func Validate(r Registry, s *Schema, path *PathBuffer, mode ValidateMode, v any,
 				found = slices.ContainsFunc(s.Enum, func(e any) bool {
 					ev, ok := toFloat64(e)
 					return ok && ev == num
+				})
+			}
+		} else if !found && s.Type == TypeString {
+			// String enums may likewise hold a named string type (e.g. typed
+			// constants set by a SchemaTransformer), while the parsed value is
+			// a plain string, so compare the underlying string values.
+			if str, ok := toString(v); ok {
+				found = slices.ContainsFunc(s.Enum, func(e any) bool {
+					es, ok := toString(e)
+					return ok && es == str
 				})
 			}
 		}
@@ -1036,6 +1060,10 @@ func handleMapAny(r Registry, s *Schema, path *PathBuffer, mode ValidateMode, m 
 			} else {
 				kStr = fmt.Sprint(k)
 			}
+			if _, ok := s.Properties[kStr]; ok {
+				continue
+			}
+
 			path.Push(kStr)
 			Validate(r, addl, path, mode, v, res)
 			path.Pop()

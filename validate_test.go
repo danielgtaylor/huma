@@ -15,6 +15,21 @@ import (
 	"github.com/danielgtaylor/huma/v2/validation"
 )
 
+// enumColor is a named string type whose schema lists its typed constants as
+// enum values, as in the SchemaTransformer example from issue #600.
+type enumColor string
+
+const (
+	enumColorRed  enumColor = "red"
+	enumColorBlue enumColor = "blue"
+)
+
+func (enumColor) TransformSchema(r huma.Registry, s *huma.Schema) *huma.Schema {
+	s.Enum = []any{enumColorRed, enumColorBlue}
+	s.PrecomputeMessages()
+	return s
+}
+
 func mapTo[A, B any](s []A, f func(A) B) []B {
 	r := make([]B, len(s))
 	for i, v := range s {
@@ -214,6 +229,21 @@ var validateTests = []struct {
 			Value float64 "json:\"value\" multipleOf:\"0.01\""
 		}](),
 		input: map[string]any{"value": 0.36},
+	},
+	{
+		name: "multiple of negative float success",
+		typ: reflect.TypeFor[struct {
+			Value float64 "json:\"value\" multipleOf:\"0.1\""
+		}](),
+		input: map[string]any{"value": -0.3},
+	},
+	{
+		name: "multiple of negative float fail",
+		typ: reflect.TypeFor[struct {
+			Value float64 "json:\"value\" multipleOf:\"0.1\""
+		}](),
+		input: map[string]any{"value": -0.35},
+		errs:  []string{"expected number to be a multiple of 0.1"},
 	},
 	{
 		name:  "string success",
@@ -867,6 +897,29 @@ var validateTests = []struct {
 		errs:  []string{"expected integer"},
 	},
 	{
+		name: "map any properties with additional properties schema success",
+		s: &huma.Schema{
+			Type: huma.TypeObject,
+			Properties: map[string]*huma.Schema{
+				"name": {Type: huma.TypeString},
+			},
+			AdditionalProperties: &huma.Schema{Type: huma.TypeInteger},
+		},
+		input: map[any]any{"name": "foo", "extra": 1},
+	},
+	{
+		name: "map any additional properties schema fail",
+		s: &huma.Schema{
+			Type: huma.TypeObject,
+			Properties: map[string]*huma.Schema{
+				"name": {Type: huma.TypeString},
+			},
+			AdditionalProperties: &huma.Schema{Type: huma.TypeInteger},
+		},
+		input: map[any]any{"name": "foo", "extra": "bar"},
+		errs:  []string{"expected integer"},
+	},
+	{
 		name: "map minProps success",
 		typ: reflect.TypeFor[struct {
 			Value map[string]int "json:\"value\" minProperties:\"1\""
@@ -1310,6 +1363,31 @@ var validateTests = []struct {
 		s:     &huma.Schema{Type: huma.TypeNumber},
 		input: json.Number("not-a-number"),
 		errs:  []string{"expected number"},
+	},
+	{
+		// Regression for #600: enum values may be a named string type while
+		// the decoded value is a plain string; the two must compare equal.
+		name: "enum named string type success",
+		typ: reflect.TypeFor[struct {
+			Value enumColor "json:\"value\""
+		}](),
+		input: map[string]any{"value": "red"},
+	},
+	{
+		name: "enum named string type value not in enum",
+		typ: reflect.TypeFor[struct {
+			Value enumColor "json:\"value\""
+		}](),
+		input: map[string]any{"value": "green"},
+		errs:  []string{"expected value to be one of \"red, blue\""},
+	},
+	{
+		name: "enum string schema named string values",
+		s: &huma.Schema{
+			Type: huma.TypeString,
+			Enum: []any{enumColorRed, enumColorBlue},
+		},
+		input: "blue",
 	},
 	{
 		name: "expected enum",
