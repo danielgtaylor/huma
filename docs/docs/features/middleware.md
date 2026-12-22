@@ -98,7 +98,7 @@ func MyMiddleware(ctx huma.Context, next func(huma.Context)) {
 }
 ```
 
-This can be useful when migrating a large existing project to Huma as you can apply router-specific middleware to individual operations through router-agnostic middleware on the `huma.Operation.Middleware` field.
+This can be useful when migrating a large existing project to Huma as you can apply router-specific middleware to individual operations through router-agnostic middleware on the `huma.Operation.Middlewares` field.
 
 ### Context Values
 

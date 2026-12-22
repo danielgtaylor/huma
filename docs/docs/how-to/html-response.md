@@ -81,8 +81,10 @@ huma.Register(api, huma.Operation{
 [Gomponents](https://www.gomponents.com/) allows you to build HTML components in pure Go.
 
 ```go title="main.go"
-import "github.com/maragudk/gomponents"
-import "github.com/maragudk/gomponents/html"
+import (
+	. "maragu.dev/gomponents"
+	. "maragu.dev/gomponents/html"
+)
 
 func GetGomponents(ctx context.Context, input *struct{}) (*MyHTMLOutput, error) {
 	node := Doctype(

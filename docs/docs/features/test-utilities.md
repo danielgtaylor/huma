@@ -38,7 +38,7 @@ The test API is the same as any other API, and you can register routes to it the
 
 ```go title="code.go" hl_lines="4-5"
 func TestMyAPI(t *testing.T) {
-	router, api := humatest.New(t)
+	_, api := humatest.New(t)
 
 	// Register routes...
 	addRoutes(api)
@@ -51,7 +51,7 @@ Once you have registered your routes, you can make requests against the test API
 
 ```go title="code.go" hl_lines="7-8 10-16"
 func TestMyAPI(t *testing.T) {
-	router, api := humatest.New(t)
+	_, api := humatest.New(t)
 
 	// Register routes...
 	addRoutes(api)
@@ -77,11 +77,11 @@ The request convenience methods return a `*httptest.ResponseRecorder` instance f
 
 ```go title="code.go"
 if resp.Code != http.StatusOK {
-	t.Fail("Unexpected status code", resp.Code)
+	t.Fatalf("Unexpected status code: %d", resp.Code)
 }
 
 if !strings.Contains(resp.Body.String(), "some text") {
-	t.Fail("Unexpected response body", resp.Body.String())
+	t.Fatalf("Unexpected response body: %s", resp.Body.String())
 }
 ```
 
