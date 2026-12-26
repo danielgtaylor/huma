@@ -1449,6 +1449,10 @@ type Tag struct {
 	// Name is REQUIRED. The name of the tag.
 	Name string `yaml:"name"`
 
+	Summary string `yaml:"summary,omitempty"`
+	Parent  string `yaml:"parent,omitempty"`
+	Kind    string `yaml:"kind,omitempty"`
+
 	// Description for the tag. CommonMark syntax MAY be used for rich text
 	// representation.
 	Description string `yaml:"description,omitempty"`
@@ -1464,6 +1468,9 @@ type Tag struct {
 func (t *Tag) MarshalJSON() ([]byte, error) {
 	return marshalJSON([]jsonFieldInfo{
 		{"name", t.Name, omitNever},
+		{"summary", t.Summary, omitEmpty},
+		{"parent", t.Parent, omitEmpty},
+		{"kind", t.Kind, omitEmpty},
 		{"description", t.Description, omitEmpty},
 		{"externalDocs", t.ExternalDocs, omitEmpty},
 	}, t.Extensions)

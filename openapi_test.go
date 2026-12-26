@@ -180,6 +180,13 @@ x-test: 123
 	require.Equal(t, expected, string(out))
 }
 
+func TestOpenAPI32Tag(t *testing.T) {
+	tag := &huma.Tag{Name: "updates", Summary: "Account updates", Parent: "accounts", Kind: "nav"}
+	out, err := tag.MarshalJSON()
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"name":"updates","summary":"Account updates","parent":"accounts","kind":"nav"}`, string(out))
+}
+
 func TestDowngrade(t *testing.T) {
 	// Test that we can downgrade a v3 OpenAPI document to v2.
 	v31 := &huma.OpenAPI{
