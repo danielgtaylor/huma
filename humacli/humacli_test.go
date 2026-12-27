@@ -146,6 +146,29 @@ func TestCLIAdvanced(t *testing.T) {
 	assert.True(t, customPreRun)
 }
 
+func TestCLIPointerDuration(t *testing.T) {
+	type Options struct {
+		Timeout *time.Duration `doc:"Request timeout." default:"5s"`
+		Wait    *time.Duration `doc:"Wait time." default:"1s"`
+		Delay   *time.Duration `doc:"Delay." default:"2s"`
+	}
+
+	t.Setenv("SERVICE_DELAY", "3m")
+
+	called := false
+	cli := humacli.New(func(hooks humacli.Hooks, options *Options) {
+		called = true
+		assert.Equal(t, 5*time.Second, *options.Timeout)
+		assert.Equal(t, 10*time.Second, *options.Wait)
+		assert.Equal(t, 3*time.Minute, *options.Delay)
+	})
+
+	cli.Root().Run = func(cmd *cobra.Command, args []string) {}
+	cli.Root().SetArgs([]string{"--wait", "10s"})
+	cli.Run()
+	assert.True(t, called)
+}
+
 func TestCLIHelp(t *testing.T) {
 	type Options struct {
 		Debug bool

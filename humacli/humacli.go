@@ -180,7 +180,7 @@ func getValueFromType(flags *pflag.FlagSet, flagName string, fieldType reflect.T
 	case reflect.String:
 		return getStringValue(flags, flagName, envValue, hasEnv), true
 	case reflect.Int, reflect.Int64:
-		isDuration := fieldType == durationType
+		isDuration := deref(fieldType) == durationType
 		rawValue := getIntValue(flags, flagName, envValue, hasEnv, isDuration)
 		return reflect.ValueOf(rawValue).Convert(deref(fieldType)).Interface(), true
 	case reflect.Bool:
