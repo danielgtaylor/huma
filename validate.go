@@ -44,7 +44,6 @@ const (
 // that no key reaches a field without being validated against it.
 var ValidateStrictCasing = false
 
-var rxHostname = regexp.MustCompile(`^([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])(\.([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]{0,61}[a-zA-Z0-9]))*$`)
 var rxURITemplate = regexp.MustCompile("^([^{]*({[^}]*})?)*$")
 var rxJSONPointer = regexp.MustCompile("^(?:/(?:[^~/]|~0|~1)*)*$")
 var rxRelJSONPointer = regexp.MustCompile("^(?:0|[1-9][0-9]*)(?:#|(?:/(?:[^~/]|~0|~1)*)*)$")
@@ -218,6 +217,36 @@ func (r *ValidateResult) Reset() {
 	r.Errors = r.Errors[:0]
 }
 
+// isHostname reports whether s is a list of labels separated by dots. Each
+// label has 1 to 63 ASCII letters, digits or hyphens, and does not start or
+// end with a hyphen.
+func isHostname(s string) bool {
+	n := 0 // length of the current label
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '.':
+			if n == 0 || s[i-1] == '-' {
+				return false
+			}
+			n = 0
+			continue
+		case c == '-':
+			if n == 0 {
+				return false
+			}
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		default:
+			return false
+		}
+		n++
+		if n > 63 {
+			return false
+		}
+	}
+	return n > 0 && s[len(s)-1] != '-'
+}
+
 func validateFormat(path *PathBuffer, str string, s *Schema, res *ValidateResult) {
 	switch s.Format {
 	case "date-time":
@@ -244,14 +273,14 @@ func validateFormat(path *PathBuffer, str string, s *Schema, res *ValidateResult
 			res.Add(path, str, ErrorFormatter(validation.MsgExpectedDuration, err))
 		}
 	case "time":
-		found := false
-		for _, format := range []string{time.TimeOnly, "15:04:05Z07:00"} {
-			if _, err := time.Parse(format, str); err == nil {
-				found = true
-				break
-			}
+		// time.TimeOnly never accepts a zone, and "15:04:05Z07:00" only
+		// accepts a value that ends in "Z" or "+hh:mm" / "-hh:mm". Parse with
+		// the one layout that can match.
+		layout := time.TimeOnly
+		if n := len(str); n > 0 && (str[n-1] == 'Z' || n >= 6 && (str[n-6] == '+' || str[n-6] == '-')) {
+			layout = "15:04:05Z07:00"
 		}
-		if !found {
+		if _, err := time.Parse(layout, str); err != nil {
 			res.Add(path, str, validation.MsgExpectedRFC3339Time)
 		}
 	case "email", "idn-email":
@@ -267,7 +296,7 @@ func validateFormat(path *PathBuffer, str string, s *Schema, res *ValidateResult
 			res.Add(path, str, msg)
 		}
 	case "idn-hostname", "hostname":
-		if len(str) >= 256 || !rxHostname.MatchString(str) {
+		if len(str) >= 256 || !isHostname(str) {
 			res.Add(path, str, validation.MsgExpectedRFC5890Hostname)
 		}
 	case "ipv4", "ipv6", "ip":

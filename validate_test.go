@@ -392,6 +392,36 @@ var validateTests = []struct {
 		errs:  []string{"expected string to be RFC 3339 time"},
 	},
 	{
+		name: "time without zone success",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"time\""
+		}](),
+		input: map[string]any{"value": "22:22:06"},
+	},
+	{
+		name: "time utc success",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"time\""
+		}](),
+		input: map[string]any{"value": "22:22:06.5Z"},
+	},
+	{
+		name: "expected time zone",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"time\""
+		}](),
+		input: map[string]any{"value": "22:22:06X"},
+		errs:  []string{"expected string to be RFC 3339 time"},
+	},
+	{
+		name: "expected time offset",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"time\""
+		}](),
+		input: map[string]any{"value": "22:22:06+0800"},
+		errs:  []string{"expected string to be RFC 3339 time"},
+	},
+	{
 		name: "duration success",
 		typ: reflect.TypeFor[struct {
 			Value string "json:\"value\" format:\"duration\""
@@ -450,6 +480,45 @@ var validateTests = []struct {
 			Value string "json:\"value\" format:\"hostname\""
 		}](),
 		input: map[string]any{"value": "%$^"},
+		errs:  []string{"expected string to be RFC 5890 hostname"},
+	},
+	{
+		name: "hostname long label success",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"hostname\""
+		}](),
+		input: map[string]any{"value": strings.Repeat("a", 63) + ".com"},
+	},
+	{
+		name: "expected hostname label length",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"hostname\""
+		}](),
+		input: map[string]any{"value": strings.Repeat("a", 64) + ".com"},
+		errs:  []string{"expected string to be RFC 5890 hostname"},
+	},
+	{
+		name: "expected hostname label end",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"hostname\""
+		}](),
+		input: map[string]any{"value": "example-.com"},
+		errs:  []string{"expected string to be RFC 5890 hostname"},
+	},
+	{
+		name: "expected hostname label start",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"hostname\""
+		}](),
+		input: map[string]any{"value": "example.-com"},
+		errs:  []string{"expected string to be RFC 5890 hostname"},
+	},
+	{
+		name: "expected hostname empty label",
+		typ: reflect.TypeFor[struct {
+			Value string "json:\"value\" format:\"hostname\""
+		}](),
+		input: map[string]any{"value": "example..com"},
 		errs:  []string{"expected string to be RFC 5890 hostname"},
 	},
 	{
