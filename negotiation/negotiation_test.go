@@ -61,6 +61,33 @@ func TestMalformedFast(t *testing.T) {
 	assert.Empty(t, SelectQValueFast("a;,b", []string{"application/json"}))
 }
 
+func TestQValues(t *testing.T) {
+	allowed := []string{"application/json", "application/cbor"}
+
+	for _, tc := range []struct {
+		name     string
+		header   string
+		expected string
+	}{
+		{"last weight is used", "application/cbor;q=0.9, application/json;q=0.5", "application/cbor"},
+		{"last weight with trailing space", "application/cbor;q=0.9, application/json;q=0.5 ", "application/cbor"},
+		{"zero is not acceptable", "application/json;q=0, application/cbor;q=0.1", "application/cbor"},
+		{"zero with decimals", "application/cbor;q=0.1, application/json;q=0.000", "application/cbor"},
+		{"only zero", "application/json;q=0", ""},
+		{"weight after another parameter", "application/json;charset=utf-8;q=0.1, application/cbor;q=0.5", "application/cbor"},
+		{"parameter after the weight", "application/json;q=0.1;ext=1, application/cbor;q=0.5", "application/cbor"},
+		{"parameter without a weight", "application/json;q=0.5, application/cbor;v=1", "application/cbor"},
+		{"uppercase weight", "application/json;Q=0.1, application/cbor;Q=0.5", "application/cbor"},
+		{"invalid weight is ignored", "application/json;q=0.5, application/cbor;q=x", "application/cbor"},
+		{"tie prefers the first allowed", "application/cbor;q=0.5, application/json;q=0.5", "application/json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, SelectQValue(tc.header, allowed))
+			assert.Equal(t, tc.expected, SelectQValueFast(tc.header, allowed))
+		})
+	}
+}
+
 var BenchResult string
 
 func BenchmarkMatch(b *testing.B) {
