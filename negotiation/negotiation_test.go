@@ -42,6 +42,10 @@ func TestAcceptFast4(t *testing.T) {
 	assert.Equal(t, "application/yaml", SelectQValueFast("application/yaml", []string{"application/json", "application/yaml", "application/cbor"}))
 }
 
+func TestAcceptFastFinalQuality(t *testing.T) {
+	assert.Equal(t, "a", SelectQValueFast("a;q=0.9, b;q=0.5", []string{"a", "b"}))
+}
+
 func TestAcceptBestFast(t *testing.T) {
 	assert.Equal(t, "b", SelectQValueFast("a; q=1.0, b;q=1.0,c; q=0.3", []string{"b", "a"}))
 }
