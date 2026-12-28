@@ -117,7 +117,9 @@ func (p *Params) PreconditionFailed(etag string, modified time.Time) huma.Status
 		}
 	}
 
-	if !p.IfModifiedSince.IsZero() && !modified.After(p.IfModifiedSince) {
+	// RFC 9110 section 13.1: a date condition is ignored when the request also
+	// has the corresponding, more precise, ETag condition.
+	if len(p.IfNoneMatch) == 0 && !p.IfModifiedSince.IsZero() && !modified.After(p.IfModifiedSince) {
 		// Resource was modified *before* the date that was passed, abort!
 		if p.isWrite {
 			errors = append(errors, &huma.ErrorDetail{
@@ -129,7 +131,7 @@ func (p *Params) PreconditionFailed(etag string, modified time.Time) huma.Status
 		failed = true
 	}
 
-	if !p.IfUnmodifiedSince.IsZero() && modified.After(p.IfUnmodifiedSince) {
+	if len(p.IfMatch) == 0 && !p.IfUnmodifiedSince.IsZero() && modified.After(p.IfUnmodifiedSince) {
 		// Resource was modified *after* the date that was passed, abort!
 		if p.isWrite {
 			errors = append(errors, &huma.ErrorDetail{
