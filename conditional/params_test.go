@@ -194,3 +194,22 @@ func TestIfUnmodifiedSince(t *testing.T) {
 	require.Error(t, perr)
 	assert.Equal(t, "If-Unmodified-Since: Fri, 01 Jan 2021 12:00:00 GMT precondition failed, resource was modified at Sat, 01 Jan 2022 12:00:00 GMT", perr.(*huma.ErrorModel).Errors[0].Message)
 }
+
+func TestETagConditionsTakePrecedenceOverDates(t *testing.T) {
+	now := time.Date(2021, 1, 1, 12, 0, 0, 0, time.UTC)
+
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		r, _ := http.NewRequest(method, "https://example.com/resource", nil)
+		ctx := humatest.NewContext(nil, r, httptest.NewRecorder())
+
+		// The ETag changed, so an unchanged date must not fail the request.
+		p := Params{IfNoneMatch: []string{`"old"`}, IfModifiedSince: now}
+		p.Resolve(ctx)
+		require.NoError(t, p.PreconditionFailed("new", now), method)
+
+		// The ETag matches, so a newer date must not fail the request.
+		p = Params{IfMatch: []string{`"abc123"`}, IfUnmodifiedSince: now}
+		p.Resolve(ctx)
+		require.NoError(t, p.PreconditionFailed("abc123", now.Add(time.Hour)), method)
+	}
+}
