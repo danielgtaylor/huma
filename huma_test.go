@@ -1044,6 +1044,48 @@ func TestFeatures(t *testing.T) {
 			Body: `{"name":"foo"}`,
 		},
 		{
+			Name: "request-body-raw-same-content-type",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method: http.MethodPut,
+					Path:   "/body",
+				}, func(ctx context.Context, input *struct {
+					RawBody []byte `contentType:"application/json"`
+					Body    struct {
+						Name string `json:"name"`
+					}
+				}) (*struct{}, error) {
+					assert.Equal(t, "foo", input.Body.Name)
+					return nil, nil
+				})
+			},
+			Method: http.MethodPut,
+			URL:    "/body",
+			Body:   `{"name":"foo"}`,
+		},
+		{
+			Name: "request-body-raw-optional",
+			Register: func(t *testing.T, api huma.API) {
+				huma.Register(api, huma.Operation{
+					Method: http.MethodPut,
+					Path:   "/body",
+				}, func(ctx context.Context, input *struct {
+					RawBody []byte `contentType:"application/octet-stream"`
+					Body    *struct{}
+				}) (*struct{}, error) {
+					assert.Nil(t, input.Body)
+					assert.Empty(t, input.RawBody)
+					return nil, nil
+				})
+
+				body := api.OpenAPI().Paths["/body"].Put.RequestBody
+				assert.False(t, body.Required)
+				assert.NotNil(t, body.Content["application/octet-stream"])
+			},
+			Method: http.MethodPut,
+			URL:    "/body",
+		},
+		{
 			// Media types are case-insensitive (RFC 9110 §8.3.1). A client sending
 			// e.g. `Application/Json` must still be matched to the registered
 			// `application/json` format rather than rejected with 415.
