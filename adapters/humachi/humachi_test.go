@@ -354,6 +354,46 @@ func TestChiRouterPrefix(t *testing.T) {
 	assert.Contains(t, resp.Body.String(), "/api/openapi.yaml")
 }
 
+func TestChiDocsInRouteGroup(t *testing.T) {
+	for _, tc := range []struct {
+		renderer, docs, specPath, attr, ext string
+	}{
+		{huma.DocsRendererStoplightElements, "/docs", "/openapi", "apiDescriptionUrl", ".yaml"},
+		{huma.DocsRendererScalar, "/help/docs", "/schema/v1", "data-url", ".json"},
+		{huma.DocsRendererSwaggerUI, "/help/docs/", "/openapi", "data-url", ".json"},
+		{huma.DocsRendererSwaggerUI, "/docs", "/schema:2026", "data-url", ".json"},
+	} {
+		t.Run(tc.renderer+tc.docs, func(t *testing.T) {
+			mux := chi.NewMux()
+			mux.Route("/v1/sports", func(r chi.Router) {
+				config := huma.DefaultConfig("Sports", "1.0.0")
+				config.DocsRenderer = tc.renderer
+				config.DocsPath = tc.docs
+				config.OpenAPIPath = tc.specPath
+				New(r, config)
+			})
+
+			req := httptest.NewRequest(http.MethodGet, "/v1/sports"+tc.docs, nil)
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code)
+
+			// Resolve the embedded spec URL against the docs page like a browser.
+			_, rest, ok := strings.Cut(w.Body.String(), tc.attr+`="`)
+			require.True(t, ok)
+			link, _, ok := strings.Cut(rest, `"`)
+			require.True(t, ok)
+			spec, err := req.URL.Parse(link)
+			require.NoError(t, err)
+			assert.Equal(t, "/v1/sports"+tc.specPath+tc.ext, spec.Path)
+
+			w = httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, spec.Path, nil))
+			assert.Equal(t, http.StatusOK, w.Code)
+		})
+	}
+}
+
 func TestPathParamDecoding(t *testing.T) {
 	r := chi.NewMux()
 	app := New(r, huma.DefaultConfig("Test", "1.0.0"))

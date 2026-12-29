@@ -631,6 +631,14 @@ func (a *api) registerDocsRoute() {
 	openAPIPath := a.config.OpenAPIPath
 	if prefix := getAPIPrefix(a.OpenAPI()); prefix != "" {
 		openAPIPath = path.Join(prefix, openAPIPath)
+	} else if strings.HasPrefix(openAPIPath, "/") {
+		// A router may mount both routes under a prefix unknown to Huma.
+		// A relative link keeps that prefix and backs out of any docs subdirectories.
+		relative := "./"
+		if depth := strings.Count(strings.TrimPrefix(a.config.DocsPath, "/"), "/"); depth > 0 {
+			relative = strings.Repeat("../", depth)
+		}
+		openAPIPath = relative + strings.TrimPrefix(openAPIPath, "/")
 	}
 
 	var title string
