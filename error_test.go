@@ -137,6 +137,66 @@ func TestErrorAs(t *testing.T) {
 	assert.Equal(t, 400, e.GetStatus())
 }
 
+type streamError struct {
+	huma.ErrorModel
+	Code string `json:"code"`
+}
+
+func TestWriteHandlerErrorBeforeStreaming(t *testing.T) {
+	_, api := humatest.New(t, huma.DefaultConfig("Test API", "1.0.0"))
+	cause := &streamError{
+		ErrorModel: huma.ErrorModel{Status: http.StatusTooManyRequests, Detail: "quota exceeded"},
+		Code:       "quota",
+	}
+	err := fmt.Errorf("open stream: %w", huma.ErrorWithHeaders(cause, http.Header{
+		"Retry-After": {"30"},
+		"Set-Cookie":  {"a=1", "b=2"},
+	}))
+	huma.Get(api, "/regular", func(context.Context, *struct{}) (*struct{}, error) {
+		return nil, err
+	})
+	huma.Get(api, "/stream", func(context.Context, *struct{}) (*huma.StreamResponse, error) {
+		return &huma.StreamResponse{Body: func(ctx huma.Context) {
+			require.NoError(t, huma.WriteHandlerError(api, ctx, err))
+		}}, nil
+	})
+
+	want := api.Get("/regular", "Accept: application/json")
+	got := api.Get("/stream", "Accept: application/json")
+	assert.Equal(t, http.StatusTooManyRequests, got.Code)
+	assert.Equal(t, "application/problem+json", got.Header().Get("Content-Type"))
+	assert.Equal(t, "30", got.Header().Get("Retry-After"))
+	assert.Equal(t, []string{"a=1", "b=2"}, got.Header().Values("Set-Cookie"))
+	assert.JSONEq(t, `{"status":429,"detail":"quota exceeded","code":"quota"}`, got.Body.String())
+	assert.JSONEq(t, want.Body.String(), got.Body.String())
+}
+
+func TestWriteHandlerError(t *testing.T) {
+	_, api := humatest.New(t, huma.DefaultConfig("Test API", "1.0.0"))
+	resp := httptest.NewRecorder()
+	ctx := humatest.NewContext(&huma.Operation{}, httptest.NewRequest("GET", "/", nil), resp)
+	require.NoError(t, huma.WriteHandlerError(api, ctx, nil))
+	assert.Empty(t, resp.Header())
+	assert.Empty(t, resp.Body.String())
+
+	require.NoError(t, huma.WriteHandlerError(api, ctx, errors.New("stream setup failed")))
+	assert.Equal(t, http.StatusInternalServerError, resp.Code)
+	assert.Contains(t, resp.Body.String(), "unexpected error occurred")
+}
+
+func TestWriteHandlerErrorReturnsWriteFailure(t *testing.T) {
+	writeFailure := errors.New("transform failed")
+	config := huma.DefaultConfig("Test API", "1.0.0")
+	config.Transformers = []huma.Transformer{
+		func(huma.Context, string, any) (any, error) {
+			return nil, writeFailure
+		},
+	}
+	_, api := humatest.New(t, config)
+	ctx := humatest.NewContext(&huma.Operation{}, httptest.NewRequest("GET", "/", nil), httptest.NewRecorder())
+	require.ErrorIs(t, huma.WriteHandlerError(api, ctx, huma.Error400BadRequest("bad request")), writeFailure)
+}
+
 func TestErrorWithHeaders(t *testing.T) {
 	_, api := humatest.New(t, huma.DefaultConfig("Test API", "1.0.0"))
 	huma.Get(api, "/test", func(ctx context.Context, input *struct{}) (*struct{}, error) {

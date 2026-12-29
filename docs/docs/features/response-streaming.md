@@ -46,6 +46,30 @@ Also take a look at [`http.ResponseController`](https://pkg.go.dev/net/http#Resp
 
     The [`sse`](https://pkg.go.dev/github.com/danielgtaylor/huma/v2/sse) package provides a helper for streaming Server-Sent Events (SSE) responses that is easier to use than the above example!
 
+## Errors before streaming
+
+If setup fails inside `Body`, call `huma.WriteHandlerError` before writing headers
+or bytes, then return. Capture the API used to register the operation so the
+response uses the same content negotiation and transformers as a regular handler.
+This preserves a wrapped `huma.StatusError` and headers added by `huma.ErrorWithHeaders`.
+
+```go
+huma.Get(api, "/events", func(context.Context, *struct{}) (*huma.StreamResponse, error) {
+    return &huma.StreamResponse{Body: func(ctx huma.Context) {
+        if err := prepareStream(ctx.Context()); err != nil {
+            if writeErr := huma.WriteHandlerError(api, ctx, err); writeErr != nil {
+                log.Printf("could not write stream error %v", writeErr)
+            }
+            return
+        }
+        // Start writing events here.
+    }}, nil
+})
+```
+
+Once the response is committed, the HTTP status can no longer change. Report
+later errors through the stream protocol or close the stream.
+
 ## Dive Deeper
 
 -   Reference
