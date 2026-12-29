@@ -1568,11 +1568,12 @@ func processInputType(inputType reflect.Type, op *Operation, registry Registry) 
 	var inputBodyIndex []int
 	inputParams := findParams(registry, op, inputType)
 	hasInputBody := false
+	bodyContentType := ""
 	if f, ok := inputType.FieldByName("Body"); ok {
 		hasInputBody = true
 		inputBodyIndex = f.Index
 		initRequestBody(op)
-		setRequestBodyFromBody(op, registry, f, inputType)
+		bodyContentType = setRequestBodyFromBody(op, registry, f, inputType)
 	}
 
 	var rawBodyDataT reflect.Type
@@ -1581,8 +1582,11 @@ func processInputType(inputType reflect.Type, op *Operation, registry Registry) 
 
 	if f, ok := inputType.FieldByName("RawBody"); ok {
 		rawBodyIndex = f.Index
-		initRequestBody(op, setRequestBodyRequired)
-		rbt = setRequestBodyFromRawBody(op, registry, f, hasInputBody)
+		// Raw bytes next to Body are only required if Body is.
+		if !hasInputBody || f.Type.Kind() != reflect.Slice {
+			initRequestBody(op, setRequestBodyRequired)
+		}
+		rbt = setRequestBodyFromRawBody(op, registry, f, bodyContentType)
 
 		if rbt == rbtMultipartDecoded {
 			dataField, ok := f.Type.FieldByName("data")
@@ -1647,8 +1651,9 @@ func ensureBodyReadTimeout(op *Operation) {
 	}
 }
 
-// setRequestBodyFromBody configures op.RequestBody from the Body field.
-func setRequestBodyFromBody(op *Operation, registry Registry, fBody reflect.StructField, inputType reflect.Type) {
+// setRequestBodyFromBody configures op.RequestBody from the Body field and
+// returns its content type.
+func setRequestBodyFromBody(op *Operation, registry Registry, fBody reflect.StructField, inputType reflect.Type) string {
 	if fBody.Tag.Get("required") == "true" || (fBody.Type.Kind() != reflect.Pointer && fBody.Type.Kind() != reflect.Interface) {
 		setRequestBodyRequired(op.RequestBody)
 	}
@@ -1668,6 +1673,7 @@ func setRequestBodyFromBody(op *Operation, registry Registry, fBody reflect.Stru
 		op.RequestBody.Content[contentType].Schema = s
 		setExampleFromRef(op.RequestBody.Content[contentType], s)
 	}
+	return contentType
 }
 
 // setExampleFromRef copies the Body field's `example` tag onto the media type,
@@ -1692,7 +1698,7 @@ func (r rawBodyType) isMultipart() bool {
 }
 
 // setRequestBodyFromRawBody configures op.RequestBody from the RawBody field.
-func setRequestBodyFromRawBody(op *Operation, r Registry, fRawBody reflect.StructField, hasBody bool) rawBodyType {
+func setRequestBodyFromRawBody(op *Operation, r Registry, fRawBody reflect.StructField, bodyContentType string) rawBodyType {
 	rbt := rbtOther
 	contentType := "application/octet-stream"
 	if fRawBody.Type.String() == "multipart.Form" {
@@ -1709,7 +1715,7 @@ func setRequestBodyFromRawBody(op *Operation, r Registry, fRawBody reflect.Struc
 
 	if contentType != "multipart/form-data" {
 		// RawBody next to Body is just Body's bytes, which Body already documents.
-		if hasBody && fRawBody.Tag.Get("contentType") == "" {
+		if bodyContentType != "" && (fRawBody.Tag.Get("contentType") == "" || contentType == bodyContentType) {
 			return rbt
 		}
 		op.RequestBody.Content[contentType] = &MediaType{
