@@ -1346,19 +1346,9 @@ func register(api API, op Operation, inputType, outputType reflect.Type, newInpu
 		handlerCalled = true
 		output, err := callHandler(ctx.Context(), input)
 		if err != nil {
-			appendErrorHeaders(ctx, err)
-
-			status := http.StatusInternalServerError
-
-			// handle status error
-			var se StatusError
-			if errors.As(err, &se) {
-				writeResponseWithPanic(api, ctx, se.GetStatus(), "", se)
-				return
+			if writeErr := WriteHandlerError(api, ctx, err); writeErr != nil {
+				panic(writeErr)
 			}
-
-			se = NewErrorWithContext(ctx, status, "unexpected error occurred", err)
-			writeResponseWithPanic(api, ctx, se.GetStatus(), "", se)
 			return
 		}
 

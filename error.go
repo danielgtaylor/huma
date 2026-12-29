@@ -264,6 +264,24 @@ var NewErrorWithContext = func(_ Context, status int, msg string, errs ...error)
 	return NewError(status, msg, errs...)
 }
 
+// WriteHandlerError writes err as if an operation handler had returned it.
+// It preserves wrapped [StatusError] values and [HeadersError] headers, and
+// uses [NewErrorWithContext] for other errors. A nil error writes nothing.
+//
+// Call this before committing the response, for example when preparing a
+// [StreamResponse]. The returned error reports a failure to write the response.
+func WriteHandlerError(api API, ctx Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	appendErrorHeaders(ctx, err)
+	se, ok := errors.AsType[StatusError](err)
+	if !ok {
+		se = NewErrorWithContext(ctx, http.StatusInternalServerError, "unexpected error occurred", err)
+	}
+	return writeResponse(api, ctx, se.GetStatus(), "", se)
+}
+
 // WriteErr writes an error response with the given context, using the
 // configured error type and with the given status code and message. It is
 // marshaled using the API's content negotiation methods.
