@@ -21,8 +21,9 @@ import (
 )
 
 var (
-	rxSchema       = regexp.MustCompile(`#/components/schemas/([^"]+)`)
-	rxServerURLVar = regexp.MustCompile(`(?i){([a-z0-9._~-]+)}`)
+	rxSchema        = regexp.MustCompile(`#/components/schemas/([^"]+)`)
+	rxServerURLVar  = regexp.MustCompile(`(?i){([a-z0-9._~-]+)}`)
+	rxDocsIntegrity = regexp.MustCompile(`^(sha256|sha384|sha512)-[A-Za-z0-9+/=_-]+( +(sha256|sha384|sha512)-[A-Za-z0-9+/=_-]+)*$`)
 )
 
 var ErrUnknownContentType = errors.New("unknown content type")
@@ -184,6 +185,30 @@ const DocsRendererScalar = "scalar"
 const DocsRendererStoplightElements = "stoplight"
 const DocsRendererSwaggerUI = "swagger-ui"
 
+// DocsAsset describes an external script or stylesheet loaded by a built-in
+// documentation renderer.
+type DocsAsset struct {
+	// URL is the asset URL. Must be an `https://` URL or an absolute
+	// same-origin path starting with `/`.
+	URL string
+
+	// Integrity is an optional Subresource Integrity (SRI) hash such as
+	// `sha384-...`. Only valid when URL is also set.
+	Integrity string
+}
+
+// DocsAssets overrides the pinned script and stylesheet assets used by the
+// built-in documentation renderers, allowing version overrides or self-hosting.
+// Unset fields keep Huma's pinned defaults.
+type DocsAssets struct {
+	// Script overrides the renderer's JavaScript bundle.
+	Script DocsAsset
+
+	// Style overrides the renderer's stylesheet. Stoplight Elements and
+	// SwaggerUI use it; Scalar ignores it.
+	Style DocsAsset
+}
+
 // Config represents a configuration for a new API. See `huma.DefaultConfig()`
 // as a starting point.
 type Config struct {
@@ -225,6 +250,11 @@ type Config struct {
 	// for the options. Huma owns the `url` and `dom_id` fields, so setting
 	// them here does nothing.
 	DocsRendererConfig any
+
+	// DocsAssets optionally overrides the pinned script and stylesheet URLs
+	// (and their SRI integrity hashes) for the built-in documentation renderers.
+	// Unset fields keep Huma's pinned defaults.
+	DocsAssets DocsAssets
 
 	// SchemasPath is the path to the API schemas. If set to `/schemas` it will
 	// allow clients to get `/schemas/{schema}` to view the schema in a browser
@@ -627,6 +657,45 @@ func NewAPI(config Config, a Adapter) API {
 	return newAPI
 }
 
+func resolveDocsAsset(override, fallback DocsAsset) (assetURL, cspSrc, attrs string) {
+	if override.URL == "" {
+		if override.Integrity != "" {
+			panic("docs asset integrity requires URL to be set")
+		}
+		return fallback.URL, fallback.URL, ` crossorigin integrity="` + fallback.Integrity + `"`
+	}
+
+	for _, r := range override.URL {
+		if r <= 0x20 || r >= 0x7f || strings.ContainsRune(`;,'"`+"<>`\\", r) {
+			panic("invalid docs asset URL: " + override.URL)
+		}
+	}
+
+	u, err := url.Parse(override.URL)
+	if err != nil || u.Opaque != "" || u.User != nil {
+		panic("invalid docs asset URL: " + override.URL)
+	}
+
+	switch {
+	case u.Scheme == "https" && u.Host != "":
+		// CSP host-source expressions must not include query or fragment.
+		cspSrc = u.Scheme + "://" + u.Host + u.EscapedPath()
+	case u.Scheme == "" && u.Host == "" && strings.HasPrefix(override.URL, "/") && !strings.HasPrefix(override.URL, "//"):
+		cspSrc = "'self'"
+	default:
+		panic("invalid docs asset URL (must be https:// or absolute path): " + override.URL)
+	}
+
+	if override.Integrity != "" {
+		if !rxDocsIntegrity.MatchString(override.Integrity) {
+			panic("invalid docs asset integrity: " + override.Integrity)
+		}
+		attrs = ` crossorigin integrity="` + override.Integrity + `"`
+	}
+
+	return html.EscapeString(override.URL), cspSrc, attrs
+}
+
 func (a *api) registerDocsRoute() {
 	openAPIPath := a.config.OpenAPIPath
 	if prefix := getAPIPrefix(a.OpenAPI()); prefix != "" {
@@ -651,6 +720,11 @@ func (a *api) registerDocsRoute() {
 			title = "Scalar in HTML"
 		}
 
+		scriptURL, scriptCSP, scriptAttrs := resolveDocsAsset(a.config.DocsAssets.Script, DocsAsset{
+			URL:       "https://unpkg.com/@scalar/api-reference@1.76.0/dist/browser/standalone.js",
+			Integrity: "sha384-oH1C0RwqcwbVXkC+r8A+4qRoyEUQdtxAzOwumkxZtQBBcsy61FOoPt7B50OVJYYQ",
+		})
+
 		csp = []string{
 			"default-src 'none'",
 			"base-uri 'none'",
@@ -659,7 +733,7 @@ func (a *api) registerDocsRoute() {
 			"form-action 'none'",
 			"frame-ancestors 'none'",
 			"sandbox allow-same-origin allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads",
-			"script-src https://unpkg.com/@scalar/api-reference@1.76.0/dist/browser/standalone.js",
+			"script-src " + scriptCSP,
 			"style-src 'unsafe-inline'", // TODO: Somehow drop 'unsafe-inline'
 		}
 
@@ -682,13 +756,22 @@ func (a *api) registerDocsRoute() {
   </head>
   <body>
     <script id="api-reference" data-url="` + openAPIPath + `.json"` + configAttr + `></script>
-    <script src="https://unpkg.com/@scalar/api-reference@1.76.0/dist/browser/standalone.js" crossorigin integrity="sha384-oH1C0RwqcwbVXkC+r8A+4qRoyEUQdtxAzOwumkxZtQBBcsy61FOoPt7B50OVJYYQ"></script>
+    <script src="` + scriptURL + `"` + scriptAttrs + `></script>
   </body>
 </html>`)
 	case DocsRendererStoplightElements:
 		if title == "" {
 			title = "Elements in HTML"
 		}
+
+		scriptURL, scriptCSP, scriptAttrs := resolveDocsAsset(a.config.DocsAssets.Script, DocsAsset{
+			URL:       "https://unpkg.com/@stoplight/elements@9.0.29/web-components.min.js",
+			Integrity: "sha384-enyjBaVmV00WFIo0D7AIVgtZ/4x0idVNWHotG8WUpvQo9HXgMSGAAW2YEOpiJTpP",
+		})
+		styleURL, styleCSP, styleAttrs := resolveDocsAsset(a.config.DocsAssets.Style, DocsAsset{
+			URL:       "https://unpkg.com/@stoplight/elements@9.0.29/styles.min.css",
+			Integrity: "sha384-iVQBHadsD+eV0M5+ubRCEVXrXEBj+BqcuwjUwPoVJc0Pb1fmrhYSAhL+BFProHdV",
+		})
 
 		csp = []string{
 			"default-src 'none'",
@@ -697,8 +780,8 @@ func (a *api) registerDocsRoute() {
 			"form-action 'none'",
 			"frame-ancestors 'none'",
 			"sandbox allow-same-origin allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads",
-			"script-src https://unpkg.com/@stoplight/elements@9.0.29/web-components.min.js",
-			"style-src 'unsafe-inline' https://unpkg.com/@stoplight/elements@9.0.29/styles.min.css",
+			"script-src " + scriptCSP,
+			"style-src 'unsafe-inline' " + styleCSP,
 		}
 
 		body = []byte(`<!doctype html>
@@ -708,8 +791,8 @@ func (a *api) registerDocsRoute() {
     <meta name="referrer" content="no-referrer">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>` + title + `</title>
-    <link rel="stylesheet" href="https://unpkg.com/@stoplight/elements@9.0.29/styles.min.css" crossorigin integrity="sha384-iVQBHadsD+eV0M5+ubRCEVXrXEBj+BqcuwjUwPoVJc0Pb1fmrhYSAhL+BFProHdV">
-    <script src="https://unpkg.com/@stoplight/elements@9.0.29/web-components.min.js" crossorigin integrity="sha384-enyjBaVmV00WFIo0D7AIVgtZ/4x0idVNWHotG8WUpvQo9HXgMSGAAW2YEOpiJTpP"></script>
+    <link rel="stylesheet" href="` + styleURL + `"` + styleAttrs + `>
+    <script src="` + scriptURL + `"` + scriptAttrs + `></script>
   </head>
   <body style="height: 100vh;">
     <elements-api
@@ -725,6 +808,15 @@ func (a *api) registerDocsRoute() {
 			title = "SwaggerUI in HTML"
 		}
 
+		scriptURL, scriptCSP, scriptAttrs := resolveDocsAsset(a.config.DocsAssets.Script, DocsAsset{
+			URL:       "https://unpkg.com/swagger-ui-dist@5.34.0/swagger-ui-bundle.js",
+			Integrity: "sha384-9Td7MKiIr2S83E1kZyyVi8KdJw/S8CpAvu0llLyMeg0xq/hDGiZJfVn0fV4llCmK",
+		})
+		styleURL, styleCSP, styleAttrs := resolveDocsAsset(a.config.DocsAssets.Style, DocsAsset{
+			URL:       "https://unpkg.com/swagger-ui-dist@5.34.0/swagger-ui.css",
+			Integrity: "sha384-4c3vsE5f+trhFyHrFrLM1fFGUn531NIaC7dcqEWIJdoRQJ5CkJbSuSCwXLpaS1KF",
+		})
+
 		csp = []string{
 			"default-src 'none'",
 			"base-uri 'none'",
@@ -733,8 +825,8 @@ func (a *api) registerDocsRoute() {
 			"frame-ancestors 'none'",
 			"img-src data:",
 			"sandbox allow-same-origin allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-downloads",
-			"script-src https://unpkg.com/swagger-ui-dist@5.34.0/swagger-ui-bundle.js 'sha256-gRya58TMnKTH/Tne/zBInjBwFUxL66aMDYvPuAX0lNY='",
-			"style-src https://unpkg.com/swagger-ui-dist@5.34.0/swagger-ui.css",
+			"script-src " + scriptCSP + " 'sha256-gRya58TMnKTH/Tne/zBInjBwFUxL66aMDYvPuAX0lNY='",
+			"style-src " + styleCSP,
 		}
 
 		var configAttr string
@@ -753,11 +845,11 @@ func (a *api) registerDocsRoute() {
     <meta name="referrer" content="no-referrer">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>` + title + `</title>
-    <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.34.0/swagger-ui.css" crossorigin integrity="sha384-4c3vsE5f+trhFyHrFrLM1fFGUn531NIaC7dcqEWIJdoRQJ5CkJbSuSCwXLpaS1KF">
+    <link rel="stylesheet" href="` + styleURL + `"` + styleAttrs + `>
   </head>
   <body>
     <div id="swagger-ui"></div>
-    <script src="https://unpkg.com/swagger-ui-dist@5.34.0/swagger-ui-bundle.js" crossorigin integrity="sha384-9Td7MKiIr2S83E1kZyyVi8KdJw/S8CpAvu0llLyMeg0xq/hDGiZJfVn0fV4llCmK"></script>
+    <script src="` + scriptURL + `"` + scriptAttrs + `></script>
     <script data-url="` + openAPIPath + `.json"` + configAttr + `>
       const script = document.currentScript;
       const url = script.dataset.url;

@@ -465,4 +465,207 @@ func TestDocsRenderers(t *testing.T) {
 			})
 		})
 	})
+
+	t.Run("ScalarCustomAssetsWithIntegrity", func(t *testing.T) {
+		const (
+			scriptURL = "https://cdn.example.com/scalar/1.80.0/standalone.js"
+			scriptSRI = "sha384-abc123+/= sha512-def456=="
+		)
+		_, api := humatest.New(t, huma.Config{
+			OpenAPI:      &huma.OpenAPI{Info: &huma.Info{Title: "Test API", Version: "1.0.0"}},
+			DocsPath:     "/docs",
+			DocsRenderer: huma.DocsRendererScalar,
+			DocsAssets: huma.DocsAssets{
+				Script: huma.DocsAsset{
+					URL:       scriptURL,
+					Integrity: scriptSRI,
+				},
+			},
+			OpenAPIPath: "/openapi",
+			Formats:     huma.DefaultFormats,
+		})
+
+		resp := api.Get("/docs")
+		assert.Equal(t, http.StatusOK, resp.Code)
+		body := resp.Body.String()
+		csp := resp.Header().Get("Content-Security-Policy")
+		assert.Contains(t, body, `<script src="`+scriptURL+`" crossorigin integrity="`+scriptSRI+`"></script>`)
+		assert.NotContains(t, body, "@scalar/api-reference")
+		assert.Contains(t, csp, "script-src "+scriptURL)
+		assert.NotContains(t, csp, "unpkg.com")
+	})
+
+	t.Run("ScalarCustomAssetsWithoutIntegrity", func(t *testing.T) {
+		const scriptURL = "https://cdn.example.com/scalar/standalone.js?v=2&min=1"
+		_, api := humatest.New(t, huma.Config{
+			OpenAPI:      &huma.OpenAPI{Info: &huma.Info{Title: "Test API", Version: "1.0.0"}},
+			DocsPath:     "/docs",
+			DocsRenderer: huma.DocsRendererScalar,
+			DocsAssets: huma.DocsAssets{
+				Script: huma.DocsAsset{URL: scriptURL},
+			},
+			OpenAPIPath: "/openapi",
+			Formats:     huma.DefaultFormats,
+		})
+
+		resp := api.Get("/docs")
+		assert.Equal(t, http.StatusOK, resp.Code)
+		body := resp.Body.String()
+		csp := resp.Header().Get("Content-Security-Policy")
+		assert.Contains(t, body, `<script src="https://cdn.example.com/scalar/standalone.js?v=2&amp;min=1"></script>`)
+		assert.NotContains(t, body, "integrity=")
+		assert.Contains(t, csp, "script-src https://cdn.example.com/scalar/standalone.js;")
+	})
+
+	t.Run("StoplightCustomAssets", func(t *testing.T) {
+		const (
+			scriptURL = "https://cdn.example.com/elements/web-components.min.js"
+			scriptSRI = "sha384-abc123"
+			stylePath = "/static/elements/styles.min.css"
+		)
+		_, api := humatest.New(t, huma.Config{
+			OpenAPI:      &huma.OpenAPI{Info: &huma.Info{Title: "Test API", Version: "1.0.0"}},
+			DocsPath:     "/docs",
+			DocsRenderer: huma.DocsRendererStoplightElements,
+			DocsAssets: huma.DocsAssets{
+				Script: huma.DocsAsset{URL: scriptURL, Integrity: scriptSRI},
+				Style:  huma.DocsAsset{URL: stylePath},
+			},
+			OpenAPIPath: "/openapi",
+			Formats:     huma.DefaultFormats,
+		})
+
+		resp := api.Get("/docs")
+		assert.Equal(t, http.StatusOK, resp.Code)
+		body := resp.Body.String()
+		csp := resp.Header().Get("Content-Security-Policy")
+		assert.Contains(t, body, `<link rel="stylesheet" href="`+stylePath+`">`)
+		assert.Contains(t, body, `<script src="`+scriptURL+`" crossorigin integrity="`+scriptSRI+`"></script>`)
+		assert.Contains(t, csp, "script-src "+scriptURL)
+		assert.Contains(t, csp, "style-src 'unsafe-inline' 'self'")
+	})
+
+	t.Run("SwaggerUICustomAndPartialAssets", func(t *testing.T) {
+		const scriptPath = "/assets/swagger-ui-bundle.js"
+		_, api := humatest.New(t, huma.Config{
+			OpenAPI:      &huma.OpenAPI{Info: &huma.Info{Title: "Test API", Version: "1.0.0"}},
+			DocsPath:     "/docs",
+			DocsRenderer: huma.DocsRendererSwaggerUI,
+			DocsAssets: huma.DocsAssets{
+				Script: huma.DocsAsset{URL: scriptPath},
+			},
+			OpenAPIPath: "/openapi",
+			Formats:     huma.DefaultFormats,
+		})
+
+		resp := api.Get("/docs")
+		assert.Equal(t, http.StatusOK, resp.Code)
+		body := resp.Body.String()
+		csp := resp.Header().Get("Content-Security-Policy")
+		assert.Contains(t, body, `<script src="`+scriptPath+`"></script>`)
+		assert.Contains(t, body, "https://unpkg.com/swagger-ui-dist@5.34.0/swagger-ui.css")
+		assert.Contains(t, csp, "script-src 'self' 'sha256-gRya58TMnKTH/Tne/zBInjBwFUxL66aMDYvPuAX0lNY='")
+		assert.Contains(t, csp, "style-src https://unpkg.com/swagger-ui-dist@5.34.0/swagger-ui.css")
+	})
+
+	t.Run("InvalidDocsAssets", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			assets huma.DocsAssets
+		}{
+			{
+				name: "IntegrityWithoutURL",
+				assets: huma.DocsAssets{
+					Script: huma.DocsAsset{Integrity: "sha384-abc123"},
+				},
+			},
+			{
+				name: "HTTPNotAllowed",
+				assets: huma.DocsAssets{
+					Script: huma.DocsAsset{URL: "http://cdn.example.com/scalar.js"},
+				},
+			},
+			{
+				name: "JavascriptScheme",
+				assets: huma.DocsAssets{
+					Script: huma.DocsAsset{URL: "javascript:alert(1)"},
+				},
+			},
+			{
+				name: "ProtocolRelativeURL",
+				assets: huma.DocsAssets{
+					Script: huma.DocsAsset{URL: "//cdn.example.com/scalar.js"},
+				},
+			},
+			{
+				name: "RelativePathWithoutLeadingSlash",
+				assets: huma.DocsAssets{
+					Script: huma.DocsAsset{URL: "assets/scalar.js"},
+				},
+			},
+			{
+				name: "CSPDirectiveInjection",
+				assets: huma.DocsAssets{
+					Script: huma.DocsAsset{URL: "https://cdn.example.com/a.js; script-src 'unsafe-inline'"},
+				},
+			},
+			{
+				name: "CommaInURL",
+				assets: huma.DocsAssets{
+					Script: huma.DocsAsset{URL: "https://cdn.example.com/a,b.js"},
+				},
+			},
+			{
+				name: "CredentialsInURL",
+				assets: huma.DocsAssets{
+					Script: huma.DocsAsset{URL: "https://user:pass@cdn.example.com/a.js"},
+				},
+			},
+			{
+				name: "HTMLQuoteInURL",
+				assets: huma.DocsAssets{
+					Script: huma.DocsAsset{URL: `https://cdn.example.com/a"b.js`},
+				},
+			},
+			{
+				name: "NonASCIIInURL",
+				assets: huma.DocsAssets{
+					Script: huma.DocsAsset{URL: "https://cdn.example.com/ä.js"},
+				},
+			},
+			{
+				name: "InvalidIntegrityAlgorithm",
+				assets: huma.DocsAssets{
+					Script: huma.DocsAsset{
+						URL:       "https://cdn.example.com/a.js",
+						Integrity: "md5-abc123",
+					},
+				},
+			},
+			{
+				name: "InvalidIntegrityInjection",
+				assets: huma.DocsAssets{
+					Script: huma.DocsAsset{
+						URL:       "https://cdn.example.com/a.js",
+						Integrity: `sha384-abc" onclick="alert(1)`,
+					},
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				assert.Panics(t, func() {
+					humatest.New(t, huma.Config{
+						OpenAPI:      &huma.OpenAPI{},
+						DocsPath:     "/docs",
+						DocsRenderer: huma.DocsRendererScalar,
+						DocsAssets:   tc.assets,
+						OpenAPIPath:  "/openapi",
+						Formats:      huma.DefaultFormats,
+					})
+				})
+			})
+		}
+	})
 }
