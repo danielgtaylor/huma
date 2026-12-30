@@ -84,6 +84,23 @@ api := humachi.New(router, config)
 
 ![SwaggerUI](./swaggerui.png)
 
+## Customizing Documentation Assets
+
+By default, Huma pins each renderer's external script and stylesheet to a specific CDN version with Subresource Integrity (SRI) hashes and matching Content-Security-Policy (CSP) headers. To pin a different version or self-host the assets, set `config.DocsAssets`:
+
+```go title="code.go"
+config := huma.DefaultConfig("Docs Example", "1.0.0")
+config.DocsRenderer = huma.DocsRendererScalar
+config.DocsAssets = huma.DocsAssets{
+	Script: huma.DocsAsset{
+		URL:       "https://unpkg.com/@scalar/api-reference@1.76.0/dist/browser/standalone.js",
+		Integrity: "sha384-oH1C0RwqcwbVXkC+r8A+4qRoyEUQdtxAzOwumkxZtQBBcsy61FOoPt7B50OVJYYQ",
+	},
+}
+```
+
+Asset URLs must be `https://` URLs or absolute same-origin paths starting with `/` (which map to `'self'` in the generated CSP header). `Integrity` is optional when `URL` is set. `Style` applies to Stoplight Elements and SwaggerUI; Scalar bundles its own styles and ignores it.
+
 ## Dive Deeper
 
 -   Reference
