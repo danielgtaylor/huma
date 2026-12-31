@@ -1776,6 +1776,46 @@ var validateTests = []struct {
 		errs:  []string{"expected required property field to be present"},
 	},
 	{
+		name: "embedded field with same JSON name success",
+		typ: reflect.TypeFor[struct {
+			EmbeddedNumericID
+			ID string `json:"id"`
+		}](),
+		input: map[string]any{"id": "abc"},
+	},
+	{
+		name: "field with JSON tag matching untagged field success",
+		typ: reflect.TypeFor[struct {
+			Title int
+			Name  string `json:"Title"`
+		}](),
+		input: map[string]any{"Title": "abc"},
+	},
+	{
+		name: "embedded fields with JSON tag matching untagged field success",
+		typ: reflect.TypeFor[struct {
+			EmbeddedUntaggedKind
+			EmbeddedTaggedKind
+		}](),
+		input: map[string]any{"Kind": "abc"},
+	},
+	{
+		name: "embedded fields with same JSON name and depth success",
+		typ: reflect.TypeFor[struct {
+			EmbeddedNumericID
+			*EmbeddedStringID
+		}](),
+		input: map[string]any{"id": "abc"},
+	},
+	{
+		name: "embedded fields with same Go name success",
+		typ: reflect.TypeFor[struct {
+			EmbeddedDeepChild
+			EmbeddedOtherValue
+		}](),
+		input: map[string]any{"value": "abc"},
+	},
+	{
 		name: "discriminator: input expected to be an object",
 		s: &huma.Schema{
 			Type: huma.TypeObject,

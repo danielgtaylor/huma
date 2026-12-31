@@ -872,15 +872,18 @@ func targetSchema(fs *Schema) *Schema {
 }
 
 // fieldInfo stores information about a field, which may come from an
-// embedded type. The `Parent` stores the field's direct parent.
+// embedded type. The `Parent` stores the field's direct parent and `Depth` is
+// the number of embedded structs the field is nested in.
 type fieldInfo struct {
 	Parent reflect.Type
 	Field  reflect.StructField
+	Depth  int
 }
 
-// getFields performs a breadth-first search for all fields, including embedded
-// ones. It may return multiple fields with the same name, the first of which
-// represents the outermost declaration.
+// getFields returns all fields, including embedded ones. The fields of a struct
+// come before the ones it embeds, which are searched depth-first. It may return
+// multiple fields with the same name, or the same field more than once if its
+// type is embedded in several places.
 func getFields(typ reflect.Type, visited map[reflect.Type]struct{}) []fieldInfo {
 	fields := make([]fieldInfo, 0, typ.NumField())
 	var embedded []reflect.StructField
@@ -889,6 +892,8 @@ func getFields(typ reflect.Type, visited map[reflect.Type]struct{}) []fieldInfo 
 		return fields
 	}
 	visited[typ] = struct{}{}
+	// Only guard against cycles, so that each place a type is embedded counts.
+	defer delete(visited, typ)
 
 	for f := range typ.Fields() {
 		if !f.IsExported() {
@@ -906,7 +911,7 @@ func getFields(typ reflect.Type, visited map[reflect.Type]struct{}) []fieldInfo 
 			continue
 		}
 
-		fields = append(fields, fieldInfo{typ, f})
+		fields = append(fields, fieldInfo{Parent: typ, Field: f})
 	}
 
 	for _, f := range embedded {
@@ -915,11 +920,73 @@ func getFields(typ reflect.Type, visited map[reflect.Type]struct{}) []fieldInfo 
 			newTyp = newTyp.Elem()
 		}
 		if newTyp.Kind() == reflect.Struct {
-			fields = append(fields, getFields(newTyp, visited)...)
+			for _, info := range getFields(newTyp, visited) {
+				info.Depth++
+				fields = append(fields, info)
+			}
 		}
 	}
 
 	return fields
+}
+
+// getJSONFields returns the fields of a struct to document, at most one per JSON
+// name. Like encoding/json, the least nested field wins, then the one which gets
+// its name from a `json` tag. If that leaves no single winner, encoding/json
+// uses none of them and the last one is documented.
+//
+// A field is also hidden by an earlier one with the same Go name, even if their
+// JSON names differ.
+func getJSONFields(typ reflect.Type) []reflect.StructField {
+	type choice struct {
+		rank int // Lowest rank seen so far for the JSON name.
+		best int // Index of the field with that rank, -1 if none can be used.
+		last int // Index of the last field that is not hidden by its Go name.
+	}
+
+	fields := getFields(typ, make(map[reflect.Type]struct{}))
+	names := make([]string, len(fields))
+	goNames := map[string]string{}
+	choices := map[string]*choice{}
+	for i, info := range fields {
+		rank := 2 * info.Depth
+		name, _, _ := strings.Cut(info.Field.Tag.Get("json"), ",")
+		if name == "" {
+			name = info.Field.Name
+			rank++
+		}
+		names[i] = name
+
+		c := choices[name]
+		if c == nil {
+			c = &choice{rank: math.MaxInt, best: -1, last: -1}
+			choices[name] = c
+		}
+
+		first, seen := goNames[info.Field.Name]
+		if !seen {
+			goNames[info.Field.Name] = name
+			c.last = i
+		}
+
+		if rank < c.rank {
+			c.rank, c.best = rank, i
+			if seen && first != name {
+				c.best = -1
+			}
+		} else if rank == c.rank {
+			c.best = -1
+		}
+	}
+
+	result := make([]reflect.StructField, 0, len(fields))
+	for i, info := range fields {
+		c := choices[names[i]]
+		if i == c.best || (c.best == -1 && i == c.last) {
+			result = append(result, info.Field)
+		}
+	}
+	return result
 }
 
 // SchemaProvider is an interface that can be implemented by types to provide
@@ -1072,20 +1139,9 @@ func schemaFromType(r Registry, t reflect.Type) *Schema {
 		var required []string
 		requiredMap := map[string]bool{}
 		var propNames []string
-		fieldSet := map[string]struct{}{}
 		props := map[string]*Schema{}
 		dependentRequiredMap := map[string][]string{}
-		for _, info := range getFields(t, make(map[reflect.Type]struct{})) {
-			f := info.Field
-
-			if _, ok := fieldSet[f.Name]; ok {
-				// This field was overridden by an ancestor type, so we
-				// should ignore it.
-				continue
-			}
-
-			fieldSet[f.Name] = struct{}{}
-
+		for _, f := range getJSONFields(t) {
 			// Controls whether the field is required or not. All fields start as
 			// required (unless the registry says otherwise), then can be made
 			// optional with the `omitempty` JSON tag, `omitzero` JSON tag, or it
