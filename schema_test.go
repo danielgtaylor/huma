@@ -47,6 +47,38 @@ type Embedded struct {
 	Value string `json:"value" doc:"new doc"`
 }
 
+type EmbeddedNumericID struct {
+	Identifier int `json:"id" doc:"numeric"`
+}
+
+type EmbeddedDeepNumericID struct {
+	EmbeddedNumericID
+}
+
+type EmbeddedStringID struct {
+	ID string `json:"id" doc:"string"`
+}
+
+type EmbeddedUntaggedKind struct {
+	Kind int `doc:"untagged"`
+}
+
+type EmbeddedTaggedKind struct {
+	K string `json:"Kind" doc:"tagged"`
+}
+
+type EmbeddedDeepChild struct {
+	EmbeddedChild
+}
+
+type EmbeddedOtherValue struct {
+	Value string `json:"other"`
+}
+
+type EmbeddedNumericValue struct {
+	Value int `json:"value" doc:"numeric"`
+}
+
 type CustomSchema struct{}
 
 func (c CustomSchema) Schema(r huma.Registry) *huma.Schema {
@@ -817,6 +849,121 @@ func TestSchema(t *testing.T) {
 					"override": {
 						"type": "string",
 						"description": "override"
+					}
+				}
+			}`,
+		},
+		{
+			// The Go names differ but the JSON names clash, so encoding/json
+			// only reads and writes the outer field.
+			name: "field-embed-override-json-name",
+			input: struct {
+				EmbeddedNumericID
+				ID string `json:"id" doc:"string"`
+			}{},
+			expected: `{
+				"type": "object",
+				"additionalProperties": false,
+				"required": ["id"],
+				"properties": {
+					"id": {
+						"type": "string",
+						"description": "string"
+					}
+				}
+			}`,
+		},
+		{
+			// The shallowest field wins, no matter the order of the embeds.
+			name: "field-embed-override-json-name-depth",
+			input: struct {
+				EmbeddedDeepNumericID
+				EmbeddedStringID
+			}{},
+			expected: `{
+				"type": "object",
+				"additionalProperties": false,
+				"required": ["id"],
+				"properties": {
+					"id": {
+						"type": "string",
+						"description": "string"
+					}
+				}
+			}`,
+		},
+		{
+			// Same as above, but the Go names match too.
+			name: "field-embed-override-same-names-depth",
+			input: struct {
+				EmbeddedDeepChild
+				EmbeddedNumericValue
+			}{},
+			expected: `{
+				"type": "object",
+				"additionalProperties": false,
+				"required": ["value"],
+				"properties": {
+					"value": {
+						"type": "integer",
+						"format": "int64",
+						"description": "numeric"
+					}
+				}
+			}`,
+		},
+		{
+			// At the same depth, a name from a tag beats a Go field name.
+			name: "field-embed-override-json-tag",
+			input: struct {
+				EmbeddedUntaggedKind
+				EmbeddedTaggedKind
+			}{},
+			expected: `{
+				"type": "object",
+				"additionalProperties": false,
+				"required": ["Kind"],
+				"properties": {
+					"Kind": {
+						"type": "string",
+						"description": "tagged"
+					}
+				}
+			}`,
+		},
+		{
+			name: "field-embed-override-json-tag-first",
+			input: struct {
+				EmbeddedTaggedKind
+				EmbeddedUntaggedKind
+			}{},
+			expected: `{
+				"type": "object",
+				"additionalProperties": false,
+				"required": ["Kind"],
+				"properties": {
+					"Kind": {
+						"type": "string",
+						"description": "tagged"
+					}
+				}
+			}`,
+		},
+		{
+			// encoding/json ignores both fields, the last one is documented.
+			name: "field-embed-override-json-name-tie",
+			input: struct {
+				EmbeddedNumericID
+				*EmbeddedStringID
+			}{},
+			expected: `{
+				"type": "object",
+				"additionalProperties": false,
+				"required": ["id"],
+				"properties": {
+					"id": {
+						"type": "string",
+						"description": "string"
 					}
 				}
 			}`,
